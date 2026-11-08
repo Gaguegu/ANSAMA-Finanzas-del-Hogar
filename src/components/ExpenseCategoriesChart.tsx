@@ -260,14 +260,17 @@ export const ExpenseCategoriesChart: React.FC<ExpenseCategoriesChartProps> = ({
 
   // Acción directa para imprimir exclusivamente este informe filtrado
   const handlePrintReport = () => {
+    const originalTitle = document.title;
+    document.title = `ANSAMA - Informe de ${activeTab === 'income' ? 'Ingresos' : 'Gastos'} ${currentPeriodLabel}`;
     document.body.setAttribute('data-print-mode', 'categories');
     const cleanup = () => {
+      document.title = originalTitle;
       document.body.removeAttribute('data-print-mode');
       window.removeEventListener('afterprint', cleanup);
     };
     window.addEventListener('afterprint', cleanup);
     window.print();
-    setTimeout(cleanup, 1200);
+    setTimeout(cleanup, 2000);
   };
 
   // Totales de gastos e ingresos en este periodo (con fallback auditado oficial para 2025)

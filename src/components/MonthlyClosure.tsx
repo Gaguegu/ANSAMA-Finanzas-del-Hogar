@@ -540,7 +540,15 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
   };
 
   const handlePrint = () => {
+    const originalTitle = document.title;
+    document.title = `ANSAMA - Cierre Mensual ${capitalizedMonth} ${year}`;
+    const cleanup = () => {
+      document.title = originalTitle;
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
     window.print();
+    setTimeout(cleanup, 2000);
   };
 
   return (

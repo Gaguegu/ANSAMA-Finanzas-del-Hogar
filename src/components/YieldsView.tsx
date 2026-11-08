@@ -613,7 +613,15 @@ export const YieldsView: React.FC<YieldsViewProps> = ({
   };
 
   const handlePrint = () => {
+    const originalTitle = document.title;
+    document.title = `ANSAMA - Rendimientos Fiscales ${selectedYear}`;
+    const cleanup = () => {
+      document.title = originalTitle;
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
     window.print();
+    setTimeout(cleanup, 2000);
   };
 
   return (

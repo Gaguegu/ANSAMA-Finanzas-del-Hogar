@@ -910,6 +910,15 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
     const mode = target === 'balances' ? 'yearly-balances' : target === 'monthly' ? 'yearly-monthly' : 'yearly';
     document.body.setAttribute('data-print-mode', mode);
 
+    const originalTitle = document.title;
+    let reportName = `ANSAMA - Cierre Anual ${selectedYear}`;
+    if (target === 'balances') {
+      reportName = `ANSAMA - Saldos por Cuentas ${selectedYear}`;
+    } else if (target === 'monthly') {
+      reportName = `ANSAMA - Desglose Mensual ${selectedYear}`;
+    }
+    document.title = reportName;
+
     let printStyle = document.getElementById('yearly-print-page-style') as HTMLStyleElement | null;
     if (!printStyle) {
       printStyle = document.createElement('style');
@@ -930,6 +939,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
     `;
 
     const cleanup = () => {
+      document.title = originalTitle;
       document.body.removeAttribute('data-print-mode');
       if (printStyle) {
         printStyle.remove();

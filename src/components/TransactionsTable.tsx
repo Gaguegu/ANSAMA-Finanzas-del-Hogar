@@ -1081,14 +1081,18 @@ export const TransactionsTable: React.FC<TransactionsTableProps> = ({
 
   // Imprimir exclusivamente el historial filtrado de movimientos
   const handlePrintTransactions = () => {
+    const originalTitle = document.title;
+    const filterSuffix = periodLabel && periodLabel !== 'Todos los periodos' ? ` - ${periodLabel}` : '';
+    document.title = `ANSAMA - Movimientos${filterSuffix}`;
     document.body.setAttribute('data-print-mode', 'transactions');
     const cleanup = () => {
+      document.title = originalTitle;
       document.body.removeAttribute('data-print-mode');
       window.removeEventListener('afterprint', cleanup);
     };
     window.addEventListener('afterprint', cleanup);
     window.print();
-    setTimeout(cleanup, 1200);
+    setTimeout(cleanup, 2000);
   };
 
   return (
