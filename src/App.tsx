@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { AppState, BankAccount, Transaction, BankSyncResult, MonthClosure, YieldRecord, YieldStatus, AccountType } from './types';
+import { AppState, BankAccount, ArchivePeriod, Transaction, BankSyncResult, MonthClosure, YieldRecord, YieldStatus, AccountType } from './types';
 import { 
   loadAppState, 
   saveAppState, 
@@ -19,7 +19,8 @@ import {
   restoreAuditedClosuresFromBenchmark,
   isMonthLocked,
   getLatestLockedMonth,
-  isAccountActiveInMonth
+  isAccountActiveInMonth,
+  hasAccountArchiveHistory
 } from './utils/storage';
 import { detectYieldFromTransaction, createAutoYieldRecord } from './utils/yieldDetection';
 import { reconcileAndCategorizeAll, normalizeConceptForMatching, areTransactionsSimilar } from './utils/reconciliation';
@@ -751,20 +752,30 @@ export default function App() {
   const handleArchiveAccounts = (
     accountIds: string[],
     archivedFromMonth: string,
-    archiveReason: string = 'Vencimiento / Cancelación'
+    archiveReason: string = 'Vencimiento / Cancelación',
+    archivedToMonth?: string
   ) => {
     if (accountIds.length === 0) return;
     const idSet = new Set(accountIds);
     const nowIso = new Date().toISOString();
+    const cleanReason = archiveReason.trim() || 'Vencimiento / Cancelación';
+    const cleanTo = archivedToMonth && archivedToMonth >= archivedFromMonth ? archivedToMonth : undefined;
 
     const updatedAccounts = appState.accounts.map((acc) => {
       if (!idSet.has(acc.id)) return acc;
+      const newPeriod: ArchivePeriod = {
+        id: `arch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        fromMonth: archivedFromMonth,
+        ...(cleanTo ? { toMonth: cleanTo } : {}),
+        reason: cleanReason
+      };
       return {
         ...acc,
         isArchived: true,
         archivedAt: nowIso,
         archivedFromMonth,
-        archiveReason: archiveReason.trim() || 'Vencimiento / Cancelación'
+        archiveReason: cleanReason,
+        archivePeriods: [newPeriod]
       };
     });
 
@@ -782,9 +793,71 @@ export default function App() {
       : `${affected.length} cuentas/depósitos`;
 
     triggerNotification(
-      `Baja registrada para ${label} desde ${formatMonthName(archivedFromMonth)}. Los meses y años anteriores permanecen intactos y puedes reanudarlo en "Vencidos y Cancelados".`,
+      cleanTo
+        ? `Baja temporal registrada para ${label} (${formatMonthName(archivedFromMonth)} a ${formatMonthName(cleanTo)}).`
+        : `Baja registrada para ${label} desde ${formatMonthName(archivedFromMonth)}. Los meses y años anteriores permanecen intactos.`,
       'info'
     );
+  };
+
+  // Guardar lista completa de uno o varios periodos de baja en la misma cuenta (en el mismo año o distintos)
+  const handleSaveArchivePeriods = (accountId: string, periods: ArchivePeriod[]) => {
+    const cleanPeriods = [...periods]
+      .filter((p) => p.fromMonth && p.fromMonth.length >= 7)
+      .map((p) => ({
+        id: p.id || `arch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        fromMonth: p.fromMonth,
+        ...(p.toMonth && p.toMonth.length >= 7 && p.toMonth >= p.fromMonth ? { toMonth: p.toMonth } : {}),
+        reason: (p.reason || '').trim() || 'Vencimiento / Cancelación'
+      }))
+      .sort((a, b) => a.fromMonth.localeCompare(b.fromMonth));
+
+    const nowIso = new Date().toISOString();
+    const targetAcc = appState.accounts.find((a) => a.id === accountId);
+
+    const updatedAccounts = appState.accounts.map((acc) => {
+      if (acc.id !== accountId) return acc;
+      if (cleanPeriods.length === 0) {
+        return {
+          ...acc,
+          isArchived: false,
+          archivedAt: undefined,
+          archivedFromMonth: undefined,
+          archiveReason: undefined,
+          archivePeriods: []
+        };
+      }
+      const openEnded = [...cleanPeriods].reverse().find((p) => !p.toMonth);
+      const summaryPeriod = openEnded || cleanPeriods[cleanPeriods.length - 1];
+      return {
+        ...acc,
+        isArchived: true,
+        archivedAt: nowIso,
+        archivedFromMonth: summaryPeriod.fromMonth,
+        archiveReason: summaryPeriod.reason || 'Vencimiento / Cancelación',
+        archivePeriods: cleanPeriods
+      };
+    });
+
+    const newState: AppState = {
+      ...appState,
+      accounts: updatedAccounts
+    };
+
+    setAppState(newState);
+    saveAppState(newState);
+
+    const label = targetAcc ? `"${targetAcc.accountName}" (${targetAcc.bankName})` : 'la cuenta';
+    if (cleanPeriods.length === 0) {
+      triggerNotification(`Se han eliminado los periodos de baja de ${label}. Cuenta totalmente activa.`, 'success');
+    } else {
+      triggerNotification(
+        cleanPeriods.length === 1
+          ? `Periodo de baja actualizado para ${label}.`
+          : `Guardados ${cleanPeriods.length} periodos de baja para ${label}.`,
+        'info'
+      );
+    }
   };
 
   // Reanudar / reactivar cuentas, depósitos o un banco entero previamente vencido o cancelado
@@ -799,7 +872,8 @@ export default function App() {
         isArchived: false,
         archivedAt: undefined,
         archivedFromMonth: undefined,
-        archiveReason: undefined
+        archiveReason: undefined,
+        archivePeriods: []
       };
     });
 
@@ -1150,7 +1224,7 @@ export default function App() {
 
   // Cuentas dadas de baja (vencidas o canceladas) disponibles para consulta o reactivación
   const archivedAccounts = useMemo(() => {
-    return appState.accounts.filter((acc) => Boolean(acc.isArchived));
+    return appState.accounts.filter((acc) => hasAccountArchiveHistory(acc));
   }, [appState.accounts]);
 
   // Cuentas vigentes en el mes seleccionado con saldos y fechas reconstruidos
@@ -1289,6 +1363,7 @@ export default function App() {
                   onDeleteAccount={handleDeleteAccount}
                   onDeleteBank={handleDeleteBank}
                   onArchiveAccounts={handleArchiveAccounts}
+                  onSaveArchivePeriods={handleSaveArchivePeriods}
                   onReactivateAccounts={handleReactivateAccounts}
                   onOpenImportModal={handleOpenImportModal}
                   isSyncing={isSyncing}
@@ -1343,6 +1418,7 @@ export default function App() {
               onDeleteAccount={handleDeleteAccount}
               onDeleteBank={handleDeleteBank}
               onArchiveAccounts={handleArchiveAccounts}
+              onSaveArchivePeriods={handleSaveArchivePeriods}
               onReactivateAccounts={handleReactivateAccounts}
               onOpenImportModal={handleOpenImportModal}
               isSyncing={isSyncing}

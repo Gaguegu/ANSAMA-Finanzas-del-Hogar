@@ -29,8 +29,8 @@ import {
   ChevronLeft,
   ChevronRight
 } from 'lucide-react';
-import { BankAccount, Transaction, AccountType, MonthClosure } from '../types';
-import { formatCurrency, formatRelativeTime, formatDate, formatMonthName, recalculateAccountBalanceFromTransactions, getAccountBalanceForMonth, isMonthLocked, getLatestLockedMonth } from '../utils/storage';
+import { BankAccount, ArchivePeriod, Transaction, AccountType, MonthClosure } from '../types';
+import { formatCurrency, formatRelativeTime, formatDate, formatMonthName, recalculateAccountBalanceFromTransactions, getAccountBalanceForMonth, isMonthLocked, getLatestLockedMonth, getAccountArchivePeriods } from '../utils/storage';
 import { SyncAccountBalanceModal } from './SyncAccountBalanceModal';
 
 interface BankAccountsListProps {
@@ -43,7 +43,8 @@ interface BankAccountsListProps {
   onSaveAccount?: (account: BankAccount) => void;
   onDeleteAccount?: (accountId: string, accountName?: string) => void;
   onDeleteBank?: (bankId: string, bankName: string, accountIds: string[]) => void;
-  onArchiveAccounts?: (accountIds: string[], archivedFromMonth: string, archiveReason?: string) => void;
+  onArchiveAccounts?: (accountIds: string[], archivedFromMonth: string, archiveReason?: string, archivedToMonth?: string) => void;
+  onSaveArchivePeriods?: (accountId: string, periods: ArchivePeriod[]) => void;
   onReactivateAccounts?: (accountIds: string[]) => void;
   onOpenImportModal?: (targetAccountId?: string) => void;
   isSyncing: boolean;
@@ -64,6 +65,7 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
   onDeleteAccount,
   onDeleteBank,
   onArchiveAccounts,
+  onSaveArchivePeriods,
   onReactivateAccounts,
   onOpenImportModal,
   isSyncing,
@@ -99,6 +101,7 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
     return `${yr}-01`;
   });
   const [archiveReason, setArchiveReason] = useState<string>('Depósito vencido');
+  const [editingPeriods, setEditingPeriods] = useState<ArchivePeriod[]>([]);
   const [archiveConfirmChecked, setArchiveConfirmChecked] = useState<boolean>(false);
   const [confirmDeleteBankStep, setConfirmDeleteBankStep] = useState<boolean>(false);
 
@@ -190,22 +193,38 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
     onSelectMonth(nextStr);
   };
 
+  const defaultArchiveReasonForAccount = (acc: BankAccount) =>
+    acc.type === 'deposit'
+      ? 'Depósito vencido'
+      : acc.type === 'investment'
+        ? 'Cartera liquidada'
+        : 'Cuenta cerrada';
+
   const openArchiveAccountModal = (acc: BankAccount) => {
-    setArchiveFromMonth(acc.isArchived && acc.archivedFromMonth ? acc.archivedFromMonth : nextJanuaryStr);
-    setArchiveReason(
-      acc.isArchived && acc.archiveReason
-        ? acc.archiveReason
-        : acc.type === 'deposit'
-          ? 'Depósito vencido'
-          : acc.type === 'investment'
-            ? 'Cartera liquidada'
-            : 'Cuenta cerrada'
-    );
+    const existing = getAccountArchivePeriods(acc);
+    const defaultFrom = selectedMonth || nextJanuaryStr;
+    const defaultReason = defaultArchiveReasonForAccount(acc);
+
+    if (existing.length > 0) {
+      setEditingPeriods(existing.map((p) => ({ ...p })));
+      setArchiveFromMonth(existing[0].fromMonth);
+      setArchiveReason(existing[0].reason || defaultReason);
+    } else {
+      const initialPeriod: ArchivePeriod = {
+        id: `arch-${Date.now()}`,
+        fromMonth: defaultFrom,
+        reason: defaultReason
+      };
+      setEditingPeriods([initialPeriod]);
+      setArchiveFromMonth(defaultFrom);
+      setArchiveReason(defaultReason);
+    }
+
     setArchiveConfirmChecked(false);
     setArchiveModalTarget({
       mode: 'account',
-      title: acc.isArchived
-        ? `¿Quieres cambiar la fecha de baja de ${acc.type === 'deposit' ? 'este depósito' : 'esta cuenta'}?`
+      title: existing.length > 0
+        ? `Periodos de baja de ${acc.type === 'deposit' ? 'este depósito' : 'esta cuenta'}`
         : `¿Seguro que quieres dar de baja ${acc.type === 'deposit' ? 'este depósito' : 'esta cuenta'}?`,
       subtitle: `${acc.accountName} (${acc.bankName})`,
       accounts: [acc]
@@ -403,20 +422,36 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
               </span>
             </div>
 
-            {account.isArchived ? (
-              <span
-                className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded-full shrink-0"
-                title={`Dado de baja desde ${formatMonthName(account.archivedFromMonth || '')}`}
-              >
-                <Archive className="w-3 h-3 text-amber-700" />
-                Baja {account.archivedFromMonth || ''}
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full shrink-0">
-                <ShieldCheck className="w-3 h-3 text-[#0E6A3B]" />
-                Activa
-              </span>
-            )}
+            {(() => {
+              const accPeriods = getAccountArchivePeriods(account);
+              if (accPeriods.length > 0) {
+                const firstP = accPeriods[0];
+                const badgeText =
+                  accPeriods.length > 1
+                    ? `${accPeriods.length} bajas`
+                    : firstP.toMonth
+                      ? `Baja ${firstP.fromMonth}→${firstP.toMonth}`
+                      : `Baja ${firstP.fromMonth}`;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => openArchiveAccountModal(account)}
+                    className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 hover:border-amber-400 px-2 py-0.5 rounded-full shrink-0 transition-colors cursor-pointer"
+                    title="Pulsa para modificar la fecha de baja o añadir otro periodo de baja"
+                  >
+                    <Archive className="w-3 h-3 text-amber-700" />
+                    <span>{badgeText}</span>
+                    <Edit2 className="w-2.5 h-2.5 text-amber-700/80" />
+                  </button>
+                );
+              }
+              return (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full shrink-0">
+                  <ShieldCheck className="w-3 h-3 text-[#0E6A3B]" />
+                  Activa
+                </span>
+              );
+            })()}
           </div>
 
           {/* Action toolbar: wraps cleanly so all buttons including "Dar de baja" are always visible */}
@@ -451,24 +486,27 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
               </button>
             )}
 
-            {onArchiveAccounts && !account.isArchived && (
-              <button
-                type="button"
-                onClick={() => openArchiveAccountModal(account)}
-                className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 px-2 py-1 rounded-lg transition-all cursor-pointer"
-                title="Dar de baja esta cuenta/depósito para los próximos meses o años conservando los años cerrados"
-              >
-                <Archive className="w-3 h-3 text-amber-700" />
-                <span>Dar de baja</span>
-              </button>
-            )}
+            {(onSaveArchivePeriods || onArchiveAccounts) && (() => {
+              const accPeriods = getAccountArchivePeriods(account);
+              return (
+                <button
+                  type="button"
+                  onClick={() => openArchiveAccountModal(account)}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 px-2 py-1 rounded-lg transition-all cursor-pointer"
+                  title={accPeriods.length > 0 ? 'Modificar fechas de baja o añadir otro periodo de baja' : 'Dar de baja esta cuenta/depósito para uno o varios periodos'}
+                >
+                  <Archive className="w-3 h-3 text-amber-700" />
+                  <span>{accPeriods.length > 0 ? `Bajas (${accPeriods.length})` : 'Dar de baja'}</span>
+                </button>
+              );
+            })()}
 
             {onReactivateAccounts && account.isArchived && (
               <button
                 type="button"
                 onClick={() => onReactivateAccounts([account.id])}
                 className="inline-flex items-center gap-1 text-[11px] font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] px-2 py-1 rounded-lg transition-all cursor-pointer"
-                title="Reanudar / reactivar este producto"
+                title="Quitar todas las bajas y reactivar completamente"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>Reanudar</span>
@@ -856,9 +894,16 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                           <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-500">
                             <span className="font-mono">{acc.accountNumberMasked}</span>
                             <span>•</span>
-                            <span className="font-semibold text-amber-900">
-                              Oculto desde: {formatMonthName(acc.archivedFromMonth || '')}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {getAccountArchivePeriods(acc).map((p, idx) => (
+                                <span key={p.id || idx} className="font-semibold text-amber-900 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                                  {getAccountArchivePeriods(acc).length > 1 ? `Baja ${idx + 1}: ` : 'Oculto '}
+                                  {p.toMonth
+                                    ? `${formatMonthName(p.fromMonth)} – ${formatMonthName(p.toMonth)}`
+                                    : `desde ${formatMonthName(p.fromMonth)}`}
+                                </span>
+                              ))}
+                            </div>
                             <span>•</span>
                             <span>
                               Último saldo registrado: <strong className="text-zinc-800 font-feature-settings-tnum">{formatCurrency(acc.balance)}</strong>
@@ -867,15 +912,15 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                          {onArchiveAccounts && (
+                          {(onSaveArchivePeriods || onArchiveAccounts) && (
                             <button
                               type="button"
                               onClick={() => openArchiveAccountModal(acc)}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl transition-colors cursor-pointer"
-                              title="Cambiar el mes desde el que deja de mostrarse o el motivo"
+                              title="Modificar fechas de baja o añadir otro periodo de baja"
                             >
                               <Calendar className="w-3.5 h-3.5 text-amber-700" />
-                              <span>Cambiar fecha</span>
+                              <span>Cambiar / Añadir bajas</span>
                             </button>
                           )}
                           {onReactivateAccounts && (
@@ -1369,165 +1414,396 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                 <span>Sin necesidad de desblindar ningún mes</span>
               </div>
               <p className="text-[11px] text-emerald-900 leading-relaxed">
-                No tienes que desblindar los meses cerrados. Todos los datos anteriores a <strong>{formatMonthName(archiveFromMonth)}</strong> seguirán intactos en sus cierres. Desde <strong>{formatMonthName(archiveFromMonth)}</strong> dejará de mostrarse y podrás reactivarlo cuando quieras en <strong>Vencidos y Cancelados</strong>.
+                No tienes que desblindar ningún mes cerrado. Si vuelves a contratar esta cuenta/depósito más adelante, puedes marcar una baja <strong>Temporal (Desde – Hasta)</strong> y añadir <strong>varios periodos de baja</strong> en el mismo año o en años distintos.
               </p>
             </div>
 
-            {archiveModalTarget.accounts.length > 1 && (
-              <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 space-y-1.5">
-                <span className="text-[11px] font-bold text-zinc-700 block">
-                  Productos incluidos en la baja ({archiveModalTarget.accounts.length}):
-                </span>
-                <ul className="space-y-1 text-[11px] text-zinc-600">
-                  {archiveModalTarget.accounts.map((acc) => (
-                    <li key={acc.id} className="flex items-center justify-between">
-                      <span className="font-medium text-zinc-800">• {acc.accountName}</span>
-                      <span className="font-bold font-feature-settings-tnum text-zinc-900">{formatCurrency(acc.balance)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {/* Selección del mes de corte */}
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-zinc-800">
-                ¿A partir de qué mes deja de utilizarse? *
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setArchiveFromMonth(currentYearJanuaryStr)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-                    archiveFromMonth === currentYearJanuaryStr
-                      ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
-                      : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
-                  }`}
-                  title={`Ideal si ya venció en ${baseYearNum - 1} y solo quieres conservarlo en ${baseYearNum - 1}`}
-                >
-                  Desde Enero {baseYearNum} (Vencido de {baseYearNum - 1})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setArchiveFromMonth(nextJanuaryStr)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-                    archiveFromMonth === nextJanuaryStr
-                      ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
-                      : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
-                  }`}
-                >
-                  Desde Enero {baseYearNum + 1} (Nuevo Año)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setArchiveFromMonth(nextMonthStr)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-                    archiveFromMonth === nextMonthStr
-                      ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
-                      : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
-                  }`}
-                >
-                  Desde {formatMonthName(nextMonthStr)}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setArchiveFromMonth(baseMonthStr)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-                    archiveFromMonth === baseMonthStr
-                      ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
-                      : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
-                  }`}
-                >
-                  Desde {formatMonthName(baseMonthStr)}
-                </button>
-              </div>
-              <input
-                type="month"
-                min="2025-01"
-                max="2035-12"
-                value={archiveFromMonth}
-                onChange={(e) => setArchiveFromMonth(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-bold rounded-xl bg-zinc-50 border border-zinc-200 focus:bg-white text-zinc-900"
-              />
-            </div>
-
-            {/* Motivo */}
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-zinc-800">
-                Motivo (se mostrará en Vencidos y Cancelados)
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {['Depósito vencido', 'Banco cancelado', 'Cuenta cerrada', 'Capital liquidado'].map((reasonChip) => (
+            {archiveModalTarget.mode === 'account' && archiveModalTarget.accounts.length === 1 ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-zinc-900">
+                    Periodos de baja ({editingPeriods.length})
+                  </span>
                   <button
-                    key={reasonChip}
                     type="button"
-                    onClick={() => setArchiveReason(reasonChip)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                      archiveReason === reasonChip
-                        ? 'bg-amber-600 text-white border-amber-700'
-                        : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+                    onClick={() => {
+                      const targetAcc = archiveModalTarget.accounts[0];
+                      const nextId = `arch-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+                      setEditingPeriods((prev) => [
+                        ...prev,
+                        {
+                          id: nextId,
+                          fromMonth: selectedMonth || nextJanuaryStr,
+                          reason: defaultArchiveReasonForAccount(targetAcc)
+                        }
+                      ]);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#0E6A3B] bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Añadir otro periodo de baja</span>
+                  </button>
+                </div>
+
+                {editingPeriods.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-zinc-50 border border-dashed border-zinc-300 text-center space-y-2">
+                    <p className="text-xs font-semibold text-zinc-700">
+                      No hay periodos de baja activos. Si guardas ahora, la cuenta quedará activa en todos los meses.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {editingPeriods.map((period, idx) => {
+                      const isTemporal = Boolean(period.toMonth);
+                      const hasRangeError = Boolean(period.toMonth && period.toMonth < period.fromMonth);
+                      return (
+                        <div
+                          key={period.id || idx}
+                          className="p-3.5 rounded-xl bg-zinc-50/90 border border-zinc-200 space-y-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-black text-zinc-900">
+                              Periodo de baja #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setEditingPeriods((prev) => prev.filter((_, i) => i !== idx))}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Quitar</span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] font-bold text-zinc-700 mb-1">
+                                Baja desde el mes (inclusive):
+                              </label>
+                              <input
+                                type="month"
+                                min="2025-01"
+                                max="2035-12"
+                                value={period.fromMonth}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setEditingPeriods((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            fromMonth: val,
+                                            toMonth: item.toMonth && item.toMonth < val ? val : item.toMonth
+                                          }
+                                        : item
+                                    )
+                                  );
+                                }}
+                                className="w-full px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white border border-zinc-300 text-zinc-900"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-bold text-zinc-700 mb-1">
+                                Tipo de baja:
+                              </label>
+                              <div className="grid grid-cols-2 gap-1 bg-white p-0.5 rounded-lg border border-zinc-300">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingPeriods((prev) =>
+                                      prev.map((item, i) => (i === idx ? { ...item, toMonth: undefined } : item))
+                                    )
+                                  }
+                                  className={`py-1 px-1.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                                    !isTemporal
+                                      ? 'bg-[#0E6A3B] text-white'
+                                      : 'text-zinc-600 hover:bg-zinc-100'
+                                  }`}
+                                >
+                                  Indefinida
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingPeriods((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, toMonth: item.toMonth || item.fromMonth } : item
+                                      )
+                                    )
+                                  }
+                                  className={`py-1 px-1.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                                    isTemporal
+                                      ? 'bg-amber-600 text-white'
+                                      : 'text-zinc-600 hover:bg-zinc-100'
+                                  }`}
+                                >
+                                  Temporal
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          {isTemporal && (
+                            <div>
+                              <label className="block text-[11px] font-bold text-zinc-700 mb-1">
+                                Último mes de baja (Hasta inclusive — luego vuelve a estar activa):
+                              </label>
+                              <input
+                                type="month"
+                                min={period.fromMonth}
+                                max="2035-12"
+                                value={period.toMonth || period.fromMonth}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setEditingPeriods((prev) =>
+                                    prev.map((item, i) => (i === idx ? { ...item, toMonth: val } : item))
+                                  );
+                                }}
+                                className="w-full px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white border border-amber-300 text-zinc-900"
+                              />
+                              {hasRangeError && (
+                                <p className="text-[11px] font-bold text-rose-600 mt-1">
+                                  El mes final debe ser igual o posterior al mes de inicio.
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          <div>
+                            <label className="block text-[11px] font-bold text-zinc-700 mb-1">
+                              Motivo:
+                            </label>
+                            <div className="flex flex-wrap gap-1 mb-1.5">
+                              {['Depósito vencido', 'Vencido y recontratado luego', 'Cuenta cerrada', 'Capital liquidado'].map((chip) => (
+                                <button
+                                  key={chip}
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingPeriods((prev) =>
+                                      prev.map((item, i) => (i === idx ? { ...item, reason: chip } : item))
+                                    )
+                                  }
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border cursor-pointer ${
+                                    period.reason === chip
+                                      ? 'bg-amber-600 text-white border-amber-700'
+                                      : 'bg-white text-amber-900 border-amber-200 hover:bg-amber-50'
+                                  }`}
+                                >
+                                  {chip}
+                                </button>
+                              ))}
+                            </div>
+                            <input
+                              type="text"
+                              value={period.reason || ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setEditingPeriods((prev) =>
+                                  prev.map((item, i) => (i === idx ? { ...item, reason: val } : item))
+                                );
+                              }}
+                              placeholder="Ej: Vencido en feb, recontratado en jun..."
+                              className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white border border-zinc-200 text-zinc-900"
+                            />
+                          </div>
+
+                          <p className="text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1.5">
+                            {period.toMonth
+                              ? `Oculta de ${formatMonthName(period.fromMonth)} a ${formatMonthName(period.toMonth)}. Vuelve a mostrarse el mes siguiente.`
+                              : `Oculta desde ${formatMonthName(period.fromMonth)} en adelante.`}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200 hover:border-amber-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={archiveConfirmChecked}
+                    onChange={(e) => setArchiveConfirmChecked(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-zinc-300 text-amber-700 focus:ring-amber-600 cursor-pointer"
+                  />
+                  <span className="text-xs font-semibold text-zinc-800 leading-snug">
+                    Confirmo que quiero guardar {editingPeriods.length === 0 ? 'la reactivación completa' : `${editingPeriods.length} ${editingPeriods.length === 1 ? 'periodo de baja' : 'periodos de baja'}`} para <strong>{archiveModalTarget.subtitle}</strong>.
+                  </span>
+                </label>
+
+                <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-100">
+                  <button
+                    type="button"
+                    onClick={() => setArchiveModalTarget(null)}
+                    className="px-4 py-2 text-xs font-semibold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-xl cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      !archiveConfirmChecked ||
+                      editingPeriods.some((p) => !p.fromMonth || (p.toMonth && p.toMonth < p.fromMonth))
+                    }
+                    onClick={() => {
+                      const targetAcc = archiveModalTarget.accounts[0];
+                      if (!archiveConfirmChecked) return;
+                      if (onSaveArchivePeriods) {
+                        onSaveArchivePeriods(targetAcc.id, editingPeriods);
+                      } else if (onArchiveAccounts && editingPeriods[0]) {
+                        onArchiveAccounts(
+                          [targetAcc.id],
+                          editingPeriods[0].fromMonth,
+                          editingPeriods[0].reason,
+                          editingPeriods[0].toMonth
+                        );
+                      }
+                      setArchiveConfirmChecked(false);
+                      setArchiveModalTarget(null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl shadow-xs transition-all ${
+                      archiveConfirmChecked &&
+                      !editingPeriods.some((p) => !p.fromMonth || (p.toMonth && p.toMonth < p.fromMonth))
+                        ? 'text-white bg-amber-700 hover:bg-amber-800 cursor-pointer active:scale-95'
+                        : 'text-zinc-400 bg-zinc-200 cursor-not-allowed'
                     }`}
                   >
-                    {reasonChip}
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>{editingPeriods.length === 0 ? 'Reactivar Cuenta' : 'Guardar Bajas'}</span>
                   </button>
-                ))}
+                </div>
               </div>
-              <input
-                type="text"
-                value={archiveReason}
-                onChange={(e) => setArchiveReason(e.target.value)}
-                placeholder="Ej: Depósito vencido en 2025, Banco cancelado..."
-                className="w-full px-3 py-2 text-xs rounded-xl bg-zinc-50 border border-zinc-200 focus:bg-white text-zinc-900 font-medium"
-              />
-            </div>
+            ) : (
+              <>
+                {archiveModalTarget.accounts.length > 1 && (
+                  <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 space-y-1.5">
+                    <span className="text-[11px] font-bold text-zinc-700 block">
+                      Productos incluidos en la baja ({archiveModalTarget.accounts.length}):
+                    </span>
+                    <ul className="space-y-1 text-[11px] text-zinc-600">
+                      {archiveModalTarget.accounts.map((acc) => (
+                        <li key={acc.id} className="flex items-center justify-between">
+                          <span className="font-medium text-zinc-800">• {acc.accountName}</span>
+                          <span className="font-bold font-feature-settings-tnum text-zinc-900">{formatCurrency(acc.balance)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
-            {/* Casilla obligatoria de confirmación para evitar bajas por error */}
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200 hover:border-amber-300 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={archiveConfirmChecked}
-                onChange={(e) => setArchiveConfirmChecked(e.target.checked)}
-                className="mt-0.5 w-4 h-4 rounded border-zinc-300 text-amber-700 focus:ring-amber-600 cursor-pointer"
-              />
-              <span className="text-xs font-semibold text-zinc-800 leading-snug">
-                Sí, confirmo que quiero dar de baja <strong>{archiveModalTarget.subtitle}</strong> a partir de <strong>{formatMonthName(archiveFromMonth)}</strong>.
-              </span>
-            </label>
+                {/* Selección del mes de corte */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-zinc-800">
+                    ¿A partir de qué mes deja de utilizarse? *
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setArchiveFromMonth(currentYearJanuaryStr)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        archiveFromMonth === currentYearJanuaryStr
+                          ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
+                          : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
+                      }`}
+                    >
+                      Desde Enero {baseYearNum}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setArchiveFromMonth(nextJanuaryStr)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        archiveFromMonth === nextJanuaryStr
+                          ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
+                          : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
+                      }`}
+                    >
+                      Desde Enero {baseYearNum + 1} (Nuevo Año)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setArchiveFromMonth(baseMonthStr)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        archiveFromMonth === baseMonthStr
+                          ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
+                          : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
+                      }`}
+                    >
+                      Desde {formatMonthName(baseMonthStr)}
+                    </button>
+                  </div>
+                  <input
+                    type="month"
+                    min="2025-01"
+                    max="2035-12"
+                    value={archiveFromMonth}
+                    onChange={(e) => setArchiveFromMonth(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-bold rounded-xl bg-zinc-50 border border-zinc-200 focus:bg-white text-zinc-900"
+                  />
+                </div>
 
-            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-100">
-              <button
-                type="button"
-                onClick={() => setArchiveModalTarget(null)}
-                className="px-4 py-2 text-xs font-semibold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-xl cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={!archiveConfirmChecked || !archiveFromMonth}
-                onClick={() => {
-                  if (!archiveFromMonth || !archiveConfirmChecked) return;
-                  if (onArchiveAccounts) {
-                    onArchiveAccounts(
-                      archiveModalTarget.accounts.map((a) => a.id),
-                      archiveFromMonth,
-                      archiveReason
-                    );
-                  }
-                  setArchiveConfirmChecked(false);
-                  setArchiveModalTarget(null);
-                  setShowArchivedPanel(true);
-                }}
-                className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl shadow-xs transition-all ${
-                  archiveConfirmChecked && archiveFromMonth
-                    ? 'text-white bg-amber-700 hover:bg-amber-800 cursor-pointer active:scale-95'
-                    : 'text-zinc-400 bg-zinc-200 cursor-not-allowed'
-                }`}
-              >
-                <Archive className="w-3.5 h-3.5" />
-                <span>Sí, Dar de Baja</span>
-              </button>
-            </div>
+                {/* Motivo */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-zinc-800">
+                    Motivo (se mostrará en Vencidos y Cancelados)
+                  </label>
+                  <input
+                    type="text"
+                    value={archiveReason}
+                    onChange={(e) => setArchiveReason(e.target.value)}
+                    placeholder="Ej: Banco cancelado..."
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-zinc-50 border border-zinc-200 focus:bg-white text-zinc-900 font-medium"
+                  />
+                </div>
+
+                {/* Casilla obligatoria de confirmación para evitar bajas por error */}
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200 hover:border-amber-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={archiveConfirmChecked}
+                    onChange={(e) => setArchiveConfirmChecked(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-zinc-300 text-amber-700 focus:ring-amber-600 cursor-pointer"
+                  />
+                  <span className="text-xs font-semibold text-zinc-800 leading-snug">
+                    Sí, confirmo que quiero dar de baja <strong>{archiveModalTarget.subtitle}</strong> a partir de <strong>{formatMonthName(archiveFromMonth)}</strong>.
+                  </span>
+                </label>
+
+                <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-100">
+                  <button
+                    type="button"
+                    onClick={() => setArchiveModalTarget(null)}
+                    className="px-4 py-2 text-xs font-semibold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-xl cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!archiveConfirmChecked || !archiveFromMonth}
+                    onClick={() => {
+                      if (!archiveFromMonth || !archiveConfirmChecked) return;
+                      if (onArchiveAccounts) {
+                        onArchiveAccounts(
+                          archiveModalTarget.accounts.map((a) => a.id),
+                          archiveFromMonth,
+                          archiveReason
+                        );
+                      }
+                      setArchiveConfirmChecked(false);
+                      setArchiveModalTarget(null);
+                      setShowArchivedPanel(true);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl shadow-xs transition-all ${
+                      archiveConfirmChecked && archiveFromMonth
+                        ? 'text-white bg-amber-700 hover:bg-amber-800 cursor-pointer active:scale-95'
+                        : 'text-zinc-400 bg-zinc-200 cursor-not-allowed'
+                    }`}
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>Sí, Dar de Baja</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

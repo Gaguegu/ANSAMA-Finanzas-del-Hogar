@@ -16,6 +16,13 @@ export type BankId =
 
 export type AccountType = 'checking' | 'savings' | 'credit' | 'investment' | 'deposit';
 
+export interface ArchivePeriod {
+  id: string;
+  fromMonth: string; // Mes YYYY-MM desde el que deja de mostrarse (inclusive)
+  toMonth?: string;  // Mes YYYY-MM hasta el que está de baja (inclusive). Si se omite, es indefinida desde fromMonth.
+  reason?: string;   // Motivo de este periodo de baja
+}
+
 export interface BankAccount {
   id: string;
   bankId: BankId;
@@ -37,6 +44,7 @@ export interface BankAccount {
   archivedAt?: string;        // Fecha ISO en la que se dio de baja/archivó
   archivedFromMonth?: string; // Mes YYYY-MM a partir del cual deja de mostrarse (ej. '2027-01')
   archiveReason?: string;     // Motivo de la baja (ej. 'Depósito vencido', 'Banco cancelado')
+  archivePeriods?: ArchivePeriod[]; // Lista de uno o varios periodos de baja (dentro del mismo año o varios años)
 }
 
 export interface TransactionCategory {

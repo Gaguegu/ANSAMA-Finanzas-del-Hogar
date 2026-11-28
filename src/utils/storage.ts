@@ -1,4 +1,4 @@
-import { AppState, BankAccount, Transaction, TransactionCategory, BankSyncResult, YieldRecord, YieldStatus, MonthClosure } from '../types';
+import { AppState, BankAccount, ArchivePeriod, Transaction, TransactionCategory, BankSyncResult, YieldRecord, YieldStatus, MonthClosure } from '../types';
 import { INITIAL_STATE, DEFAULT_ACCOUNTS } from '../data/defaultData';
 import { EXCEL_2025_BENCHMARK, EXCEL_2026_BENCHMARK, matchAccountToBenchmarkKey } from '../data/excel2025Benchmark';
 import { detectYieldFromTransaction, createAutoYieldRecord } from './yieldDetection';
@@ -464,34 +464,70 @@ export function isMonthLocked(monthKey: string, closures?: MonthClosure[]): bool
 }
 
 /**
- * Determina si una cuenta bancaria o depósito está vigente/activa en un mes concreto (YYYY-MM).
- * Si fue dada de baja/archivada desde un mes determinado (archivedFromMonth), seguirá apareciendo
- * en todos los meses anteriores a esa fecha y desaparecerá desde ese mes en adelante.
+ * Devuelve la lista normalizada de periodos de baja de una cuenta (compatible con el formato anterior de una sola fecha).
  */
-export function isAccountActiveInMonth(account: BankAccount, monthStr: string): boolean {
-  if (!account.isArchived) return true;
-  if (account.archivedFromMonth && account.archivedFromMonth.length >= 7) {
-    return monthStr < account.archivedFromMonth;
+export function getAccountArchivePeriods(account: BankAccount): ArchivePeriod[] {
+  if (Array.isArray(account.archivePeriods) && account.archivePeriods.length > 0) {
+    return account.archivePeriods.filter((p) => p && p.fromMonth && p.fromMonth.length >= 7);
   }
-  if (account.archivedAt && account.archivedAt.length >= 7) {
-    return monthStr < account.archivedAt.substring(0, 7);
+  if (account.isArchived) {
+    const fallbackFrom =
+      account.archivedFromMonth && account.archivedFromMonth.length >= 7
+        ? account.archivedFromMonth
+        : account.archivedAt && account.archivedAt.length >= 7
+          ? account.archivedAt.substring(0, 7)
+          : '2025-01';
+    return [
+      {
+        id: 'legacy',
+        fromMonth: fallbackFrom,
+        reason: account.archiveReason
+      }
+    ];
   }
-  return false;
+  return [];
 }
 
 /**
- * Determina si una cuenta bancaria o depósito estuvo vigente en algún momento del año indicado.
- * Si se archivó a partir de '2027-01', seguirá apareciendo completa en el Cierre Anual de 2026 y anteriores,
- * y dejará de aparecer a partir del ejercicio 2027.
+ * Indica si la cuenta tiene al menos un periodo de baja registrado (temporal o indefinido).
+ */
+export function hasAccountArchiveHistory(account: BankAccount): boolean {
+  return Boolean(account.isArchived) || getAccountArchivePeriods(account).length > 0;
+}
+
+/**
+ * Determina si una cuenta bancaria o depósito está vigente/activa en un mes concreto (YYYY-MM).
+ * Evalúa todos sus periodos de baja (cerrados Desde–Hasta o indefinidos Desde en adelante).
+ */
+export function isAccountActiveInMonth(account: BankAccount, monthStr: string): boolean {
+  const periods = getAccountArchivePeriods(account);
+  if (periods.length === 0) return true;
+
+  for (const period of periods) {
+    const from = period.fromMonth;
+    if (!from || from.length < 7) continue;
+    const to = period.toMonth && period.toMonth.length >= 7 ? period.toMonth : undefined;
+    if (to) {
+      if (monthStr >= from && monthStr <= to) return false;
+    } else {
+      if (monthStr >= from) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Determina si una cuenta bancaria o depósito estuvo vigente en algún mes del año indicado.
  */
 export function isAccountActiveInYear(account: BankAccount, year: number): boolean {
-  if (!account.isArchived) return true;
-  const yearStart = `${year}-01`;
-  if (account.archivedFromMonth && account.archivedFromMonth.length >= 7) {
-    return yearStart < account.archivedFromMonth;
-  }
-  if (account.archivedAt && account.archivedAt.length >= 7) {
-    return yearStart < account.archivedAt.substring(0, 7);
+  const periods = getAccountArchivePeriods(account);
+  if (periods.length === 0) return true;
+
+  for (let m = 1; m <= 12; m++) {
+    const monthKey = `${year}-${String(m).padStart(2, '0')}`;
+    if (isAccountActiveInMonth(account, monthKey)) {
+      return true;
+    }
   }
   return false;
 }

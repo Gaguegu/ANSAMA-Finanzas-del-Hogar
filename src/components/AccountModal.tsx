@@ -220,12 +220,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             ? '#f0f9ff' 
             : '#f0fdf4',
       borderColor: color,
-      ...(accountToEdit?.isArchived
+      ...((accountToEdit?.isArchived || (accountToEdit?.archivePeriods && accountToEdit.archivePeriods.length > 0))
         ? {
             isArchived: accountToEdit.isArchived,
             archivedAt: accountToEdit.archivedAt,
             archivedFromMonth: accountToEdit.archivedFromMonth,
-            archiveReason: accountToEdit.archiveReason
+            archiveReason: accountToEdit.archiveReason,
+            archivePeriods: accountToEdit.archivePeriods
           }
         : {})
     };
@@ -282,16 +283,18 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             </div>
           )}
 
-          {accountToEdit?.isArchived && (
+          {(accountToEdit?.isArchived || (accountToEdit?.archivePeriods && accountToEdit.archivePeriods.length > 0)) && (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-start justify-between gap-3">
               <div className="flex items-start gap-2">
                 <Archive className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                 <div>
                   <span className="font-black block">
-                    Producto dado de baja ({accountToEdit.archiveReason || 'Vencido / Cancelado'})
+                    Producto con baja registrada ({accountToEdit.archiveReason || 'Vencido / Cancelado'})
                   </span>
                   <p className="text-[11px] text-amber-800 leading-snug mt-0.5">
-                    Oculto desde {formatMonthName(accountToEdit.archivedFromMonth || '')}. Los meses y años anteriores conservan todo su historial.
+                    {accountToEdit.archivePeriods && accountToEdit.archivePeriods.length > 1
+                      ? `${accountToEdit.archivePeriods.length} periodos de baja configurados. Los meses y años anteriores conservan todo su historial.`
+                      : `Oculto desde ${formatMonthName(accountToEdit.archivedFromMonth || '')}. Los meses y años anteriores conservan todo su historial.`}
                   </p>
                 </div>
               </div>

@@ -288,6 +288,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
           let hasRealBenchmarkBalance = false;
 
           for (const a of accounts) {
+            if (!isAccountActiveInMonth(a, monthKey)) continue;
             const key = matchAccountToBenchmarkKey(a);
             if (key && benchMonth.byBank[key]) {
               bInc += benchMonth.byBank[key].income;
@@ -324,14 +325,21 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       monthlyNets.push(Math.round((inc - exp) * 100) / 100);
 
       // Si no está auditado, calculamos retrocediendo los movimientos posteriores al fin de mes
+      const activeAccsInMonth = accounts.filter((a) => isAccountActiveInMonth(a, monthKey));
+      if (activeAccsInMonth.length === 0) {
+        monthlyBalances.push(0);
+        continue;
+      }
+
+      const activeIdsInMonth = activeAccsInMonth.map((a) => a.id);
       const lastDayOfMonth = new Date(selectedYear, m + 1, 0).getDate();
       const endOfMonthDateStr = `${selectedYear}-${monthNum}-${String(lastDayOfMonth).padStart(2, '0')}`;
       
       const subsequentTxs = appState.transactions.filter((tx) => {
-        return accIds.includes(tx.accountId) && tx.date > endOfMonthDateStr;
+        return activeIdsInMonth.includes(tx.accountId) && tx.date > endOfMonthDateStr;
       });
 
-      let rolledBalance = currentBalance;
+      let rolledBalance = activeAccsInMonth.reduce((sum, a) => sum + a.balance, 0);
       for (const tx of subsequentTxs) {
         if (tx.type === 'income') {
           rolledBalance -= tx.amount;
