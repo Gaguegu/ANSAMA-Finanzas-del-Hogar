@@ -240,7 +240,8 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       const hasAuditedInClosure = closure?.auditedBalances && accounts.some((a) => closure.auditedBalances?.[a.id] !== undefined);
       if (closure && (closure.isClosed || hasAuditedInClosure)) {
         const auditedSum = accounts.reduce((sum, a) => {
-          return sum + (closure.auditedBalances?.[a.id] ?? (isAccountActiveInMonth(a, monthKey) ? a.balance : 0));
+          if (!isAccountActiveInMonth(a, monthKey)) return sum;
+          return sum + (closure.auditedBalances?.[a.id] ?? a.balance);
         }, 0);
         monthlyBalances.push(Math.round(auditedSum * 100) / 100);
 

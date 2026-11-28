@@ -156,12 +156,22 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
   const currentYearJanuaryStr = `${baseYearNum}-01`;
 
   const openArchiveAccountModal = (acc: BankAccount) => {
-    setArchiveFromMonth(nextJanuaryStr);
-    setArchiveReason(acc.type === 'deposit' ? 'Depósito vencido' : acc.type === 'investment' ? 'Cartera liquidada' : 'Cuenta cerrada');
+    setArchiveFromMonth(acc.isArchived && acc.archivedFromMonth ? acc.archivedFromMonth : nextJanuaryStr);
+    setArchiveReason(
+      acc.isArchived && acc.archiveReason
+        ? acc.archiveReason
+        : acc.type === 'deposit'
+          ? 'Depósito vencido'
+          : acc.type === 'investment'
+            ? 'Cartera liquidada'
+            : 'Cuenta cerrada'
+    );
     setArchiveConfirmChecked(false);
     setArchiveModalTarget({
       mode: 'account',
-      title: `¿Seguro que quieres dar de baja ${acc.type === 'deposit' ? 'este depósito' : 'esta cuenta'}?`,
+      title: acc.isArchived
+        ? `¿Quieres cambiar la fecha de baja de ${acc.type === 'deposit' ? 'este depósito' : 'esta cuenta'}?`
+        : `¿Seguro que quieres dar de baja ${acc.type === 'deposit' ? 'este depósito' : 'esta cuenta'}?`,
       subtitle: `${acc.accountName} (${acc.bankName})`,
       accounts: [acc]
     });
@@ -759,7 +769,18 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          {onArchiveAccounts && (
+                            <button
+                              type="button"
+                              onClick={() => openArchiveAccountModal(acc)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl transition-colors cursor-pointer"
+                              title="Cambiar el mes desde el que deja de mostrarse o el motivo"
+                            >
+                              <Calendar className="w-3.5 h-3.5 text-amber-700" />
+                              <span>Cambiar fecha</span>
+                            </button>
+                          )}
                           {onReactivateAccounts && (
                             <button
                               type="button"
