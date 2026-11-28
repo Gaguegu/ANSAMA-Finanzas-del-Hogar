@@ -93,6 +93,8 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
     return `${yr}-01`;
   });
   const [archiveReason, setArchiveReason] = useState<string>('Depósito vencido');
+  const [archiveConfirmChecked, setArchiveConfirmChecked] = useState<boolean>(false);
+  const [confirmDeleteBankStep, setConfirmDeleteBankStep] = useState<boolean>(false);
 
   // Cuentas cuyo aviso de movimientos posteriores ha sido descartado por el usuario
   const [dismissedWarnings, setDismissedWarnings] = useState<Set<string>>(() => {
@@ -151,12 +153,15 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
     ? `${baseYearNum + 1}-01`
     : `${baseYearNum}-${String(baseMonthNum + 1).padStart(2, '0')}`;
 
+  const currentYearJanuaryStr = `${baseYearNum}-01`;
+
   const openArchiveAccountModal = (acc: BankAccount) => {
     setArchiveFromMonth(nextJanuaryStr);
     setArchiveReason(acc.type === 'deposit' ? 'Depósito vencido' : acc.type === 'investment' ? 'Cartera liquidada' : 'Cuenta cerrada');
+    setArchiveConfirmChecked(false);
     setArchiveModalTarget({
       mode: 'account',
-      title: `Dar de baja ${acc.type === 'deposit' ? 'Depósito' : 'Cuenta'}`,
+      title: `¿Seguro que quieres dar de baja ${acc.type === 'deposit' ? 'este depósito' : 'esta cuenta'}?`,
       subtitle: `${acc.accountName} (${acc.bankName})`,
       accounts: [acc]
     });
@@ -166,9 +171,10 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
     const targetAccs = group.accounts;
     setArchiveFromMonth(nextJanuaryStr);
     setArchiveReason('Banco cancelado');
+    setArchiveConfirmChecked(false);
     setArchiveModalTarget({
       mode: 'bank',
-      title: `Dar de baja cuentas de ${group.bankName}`,
+      title: `¿Seguro que quieres dar de baja las cuentas de ${group.bankName}?`,
       subtitle: `${targetAccs.length} ${targetAccs.length === 1 ? 'cuenta asociada' : 'cuentas asociadas'}`,
       accounts: targetAccs
     });
@@ -881,9 +887,12 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                 {onDeleteBank && (
                   <button
                     type="button"
-                    onClick={() => setBankToDelete(group)}
+                    onClick={() => {
+                      setConfirmDeleteBankStep(false);
+                      setBankToDelete(group);
+                    }}
                     className="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100/80 border border-rose-200/90 rounded-xl transition-colors cursor-pointer shadow-2xs"
-                    title={`Eliminar entidad ${group.bankName} y todas sus cuentas asociadas`}
+                    title={`Eliminar o dar de baja ${group.bankName}`}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Eliminar Banco</span>
@@ -987,7 +996,7 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
         </div>
       )}
 
-      {/* Modal de confirmación para eliminar la Entidad Bancaria completa */}
+      {/* Modal de confirmación para eliminar o dar de baja la Entidad Bancaria */}
       {bankToDelete && (
         <div 
           id="delete-bank-modal-backdrop"
@@ -1004,16 +1013,19 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                 </div>
                 <div>
                   <h4 className="text-base sm:text-lg font-black text-zinc-950">
-                    ¿Eliminar {bankToDelete.bankName}?
+                    ¿Quieres dar de baja o eliminar {bankToDelete.bankName}?
                   </h4>
                   <span className="text-xs text-rose-600 font-bold block mt-0.5">
-                    Acción irreversible
+                    Confirma si has pulsado por error o qué acción deseas realizar
                   </span>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setBankToDelete(null)}
+                onClick={() => {
+                  setConfirmDeleteBankStep(false);
+                  setBankToDelete(null);
+                }}
                 className="p-1.5 text-zinc-400 hover:text-zinc-700 rounded-lg hover:bg-zinc-100 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1021,9 +1033,16 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
             </div>
 
             <div className="mt-4 space-y-3 text-xs text-zinc-600">
-              <p className="leading-relaxed">
-                Vas a eliminar por completo la entidad <strong>{bankToDelete.bankName}</strong> de tu aplicación. A continuación se detalla todo lo que será borrado:
-              </p>
+              {/* Aviso preventivo contra clics accidentales */}
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 space-y-1">
+                <span className="font-bold flex items-center gap-1.5 text-amber-900">
+                  <Archive className="w-4 h-4 text-amber-700 shrink-0" />
+                  ¿Solo quieres dar de baja este banco (o pulsaste por error)?
+                </span>
+                <p className="text-[11px] text-amber-900 leading-relaxed">
+                  Si el banco se canceló pero quieres <strong>conservar todo el historial de años cerrados</strong>, pulsa <strong>«Dar de baja (Conservar historial)»</strong>. Si pulsaste el botón por error, pulsa <strong>«Cancelar»</strong>.
+                </p>
+              </div>
 
               <div className="bg-rose-50/70 border border-rose-200/90 rounded-xl p-3.5 space-y-3 text-zinc-700">
                 <div className="flex items-start gap-2.5">
@@ -1049,34 +1068,29 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                   <div className="w-2 h-2 rounded-full bg-rose-500 mt-1 shrink-0" />
                   <div className="flex-1">
                     <span className="font-bold text-zinc-900">
-                      {bankTransactionsCount} {bankTransactionsCount === 1 ? 'movimiento del historial' : 'movimientos del historial'}
+                      {bankTransactionsCount} {bankTransactionsCount === 1 ? 'movimiento del historial' : 'movimientos del historial'} y saldo {formatCurrency(bankToDelete.total)}
                     </span>
                     <p className="text-[11px] text-zinc-500 mt-0.5 leading-relaxed">
-                      Todos los ingresos, gastos y transferencias vinculados a estas cuentas se eliminarán permanentemente.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-2.5 pt-2.5 border-t border-rose-200/60">
-                  <div className="w-2 h-2 rounded-full bg-rose-500 mt-1 shrink-0" />
-                  <div className="flex-1">
-                    <span className="font-bold text-zinc-900">
-                      Saldo consolidado: <span className="font-extrabold text-rose-700">{formatCurrency(bankToDelete.total)}</span>
-                    </span>
-                    <p className="text-[11px] text-zinc-500 mt-0.5 leading-relaxed">
-                      Este importe se descontará automáticamente de tu balance global y patrimonio neto.
+                      Si eliges Eliminar definitivamente, todo este historial se borrará de forma irreversible (incluidos años cerrados).
                     </p>
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-zinc-100">
+            {confirmDeleteBankStep && (
+              <div className="mt-3 p-3 rounded-xl bg-rose-100/90 border border-rose-300 text-xs text-rose-950 font-semibold">
+                ⚠️ Última comprobación: ¿Confirmas que deseas eliminar para siempre <strong>{bankToDelete.bankName}</strong> y todos sus movimientos históricos?
+              </div>
+            )}
+
+            <div className="mt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-zinc-100">
               {onArchiveAccounts ? (
                 <button
                   type="button"
                   onClick={() => {
                     const target = bankToDelete;
+                    setConfirmDeleteBankStep(false);
                     setBankToDelete(null);
                     openArchiveBankModal(target);
                   }}
@@ -1084,7 +1098,7 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                   title="Recomendado: oculta este banco en próximos años pero conserva intactos todos los años cerrados"
                 >
                   <Archive className="w-3.5 h-3.5 text-amber-700" />
-                  <span>Mejor Dar de Baja (Conservar historial)</span>
+                  <span>Dar de baja (Conservar historial)</span>
                 </button>
               ) : (
                 <div />
@@ -1092,25 +1106,40 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setBankToDelete(null)}
+                  onClick={() => {
+                    setConfirmDeleteBankStep(false);
+                    setBankToDelete(null);
+                  }}
                   className="px-4 py-2 text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-zinc-100 hover:bg-zinc-200/80 rounded-xl transition-colors cursor-pointer"
                 >
                   Cancelar
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const accountIds = bankToDelete.accounts.map((a) => a.id);
-                    if (onDeleteBank) {
-                      onDeleteBank(bankToDelete.bankId, bankToDelete.bankName, accountIds);
-                    }
-                    setBankToDelete(null);
-                  }}
-                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-95 rounded-xl transition-all shadow-xs cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Sí, eliminar {bankToDelete.bankName}
-                </button>
+                {!confirmDeleteBankStep ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteBankStep(true)}
+                    className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-300 rounded-xl transition-all cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Eliminar definitivamente...
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const accountIds = bankToDelete.accounts.map((a) => a.id);
+                      if (onDeleteBank) {
+                        onDeleteBank(bankToDelete.bankId, bankToDelete.bankName, accountIds);
+                      }
+                      setConfirmDeleteBankStep(false);
+                      setBankToDelete(null);
+                    }}
+                    className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-95 rounded-xl transition-all shadow-xs cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Sí, eliminar {bankToDelete.bankName}
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1126,13 +1155,13 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                 <Trash2 className="w-5 h-5 text-rose-600" />
               </div>
               <div>
-                <h3 className="font-bold text-base text-zinc-950">¿Eliminar esta cuenta?</h3>
+                <h3 className="font-bold text-base text-zinc-950">¿Quieres dar de baja o eliminar esta cuenta?</h3>
                 <p className="text-xs text-zinc-500 font-medium">{accountToDelete.accountName} ({accountToDelete.bankName})</p>
               </div>
             </div>
 
             <p className="text-xs text-zinc-600 leading-relaxed mb-4">
-              Esta cuenta y todos sus movimientos históricos se eliminarán definitivamente de la aplicación, incluidos años cerrados. Si venció o se canceló tras cerrar el año, es mejor <strong>darla de baja</strong> para conservar los años anteriores intactos.
+              Si pulsaste por error, pulsa <strong>Cancelar</strong>. Si venció o ya no la usas pero quieres mantener los años cerrados intactos, pulsa <strong>Dar de baja</strong>. Eliminar la borrará definitivamente de todo el historial.
             </p>
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-zinc-100">
@@ -1186,7 +1215,7 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
           onClick={() => setArchiveModalTarget(null)}
         >
           <div
-            className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border-2 border-amber-300 animate-in zoom-in-95 duration-200 space-y-4"
+            className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border-2 border-amber-300 animate-in zoom-in-95 duration-200 space-y-4 max-h-[92vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -1208,13 +1237,21 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
               </button>
             </div>
 
+            {/* Mensaje de confirmación por si pulsó por error */}
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <p className="text-[11px] leading-relaxed">
+                <strong>¿Seguro que quieres darlo de baja?</strong> Si has pulsado el botón por equivocación, pulsa <strong>Cancelar</strong> y todo quedará exactamente como estaba.
+              </p>
+            </div>
+
             <div className="p-3.5 rounded-xl bg-emerald-50/90 border border-emerald-200 text-xs text-emerald-950 space-y-1">
               <div className="font-bold flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-[#0E6A3B] shrink-0" />
-                <span>Historial cerrado 100% protegido</span>
+                <span>Sin necesidad de desblindar ningún mes</span>
               </div>
               <p className="text-[11px] text-emerald-900 leading-relaxed">
-                Todos los saldos, movimientos e intereses anteriores a <strong>{formatMonthName(archiveFromMonth)}</strong> seguirán apareciendo exactamente igual en tus meses y años cerrados. A partir de <strong>{formatMonthName(archiveFromMonth)}</strong> dejará de mostrarse en saldos y cierres, y podrás reactivarlo cuando quieras desde <strong>Vencidos y Cancelados</strong>.
+                No tienes que desblindar los meses cerrados. Todos los datos anteriores a <strong>{formatMonthName(archiveFromMonth)}</strong> seguirán intactos en sus cierres. Desde <strong>{formatMonthName(archiveFromMonth)}</strong> dejará de mostrarse y podrás reactivarlo cuando quieras en <strong>Vencidos y Cancelados</strong>.
               </p>
             </div>
 
@@ -1240,6 +1277,18 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                 ¿A partir de qué mes deja de utilizarse? *
               </label>
               <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setArchiveFromMonth(currentYearJanuaryStr)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                    archiveFromMonth === currentYearJanuaryStr
+                      ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
+                      : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
+                  }`}
+                  title={`Ideal si ya venció en ${baseYearNum - 1} y solo quieres conservarlo en ${baseYearNum - 1}`}
+                >
+                  Desde Enero {baseYearNum} (Vencido de {baseYearNum - 1})
+                </button>
                 <button
                   type="button"
                   onClick={() => setArchiveFromMonth(nextJanuaryStr)}
@@ -1309,10 +1358,23 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                 type="text"
                 value={archiveReason}
                 onChange={(e) => setArchiveReason(e.target.value)}
-                placeholder="Ej: Depósito vencido en octubre, Banco cancelado..."
+                placeholder="Ej: Depósito vencido en 2025, Banco cancelado..."
                 className="w-full px-3 py-2 text-xs rounded-xl bg-zinc-50 border border-zinc-200 focus:bg-white text-zinc-900 font-medium"
               />
             </div>
+
+            {/* Casilla obligatoria de confirmación para evitar bajas por error */}
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200 hover:border-amber-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={archiveConfirmChecked}
+                onChange={(e) => setArchiveConfirmChecked(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-zinc-300 text-amber-700 focus:ring-amber-600 cursor-pointer"
+              />
+              <span className="text-xs font-semibold text-zinc-800 leading-snug">
+                Sí, confirmo que quiero dar de baja <strong>{archiveModalTarget.subtitle}</strong> a partir de <strong>{formatMonthName(archiveFromMonth)}</strong>.
+              </span>
+            </label>
 
             <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-100">
               <button
@@ -1324,8 +1386,9 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
               </button>
               <button
                 type="button"
+                disabled={!archiveConfirmChecked || !archiveFromMonth}
                 onClick={() => {
-                  if (!archiveFromMonth) return;
+                  if (!archiveFromMonth || !archiveConfirmChecked) return;
                   if (onArchiveAccounts) {
                     onArchiveAccounts(
                       archiveModalTarget.accounts.map((a) => a.id),
@@ -1333,13 +1396,18 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                       archiveReason
                     );
                   }
+                  setArchiveConfirmChecked(false);
                   setArchiveModalTarget(null);
                   setShowArchivedPanel(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 rounded-xl shadow-xs cursor-pointer active:scale-95"
+                className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl shadow-xs transition-all ${
+                  archiveConfirmChecked && archiveFromMonth
+                    ? 'text-white bg-amber-700 hover:bg-amber-800 cursor-pointer active:scale-95'
+                    : 'text-zinc-400 bg-zinc-200 cursor-not-allowed'
+                }`}
               >
                 <Archive className="w-3.5 h-3.5" />
-                <span>Confirmar Baja</span>
+                <span>Sí, Dar de Baja</span>
               </button>
             </div>
           </div>
