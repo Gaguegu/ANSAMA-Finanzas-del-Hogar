@@ -1353,66 +1353,82 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
       )}
 
       {/* Modal de confirmación para eliminar cuenta individual */}
-      {accountToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-zinc-200">
-            <div className="flex items-center gap-3 text-rose-600 mb-3">
-              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
-                <Trash2 className="w-5 h-5 text-rose-600" />
+      {accountToDelete && (() => {
+        const isAlreadyArchived =
+          getAccountArchivePeriods(accountToDelete).length > 0 || Boolean(accountToDelete.isArchived);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+            <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-zinc-200">
+              <div className="flex items-center gap-3 text-rose-600 mb-3">
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
+                  <Trash2 className="w-5 h-5 text-rose-600" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-zinc-950">
+                    {isAlreadyArchived
+                      ? '¿Eliminar definitivamente esta cuenta?'
+                      : '¿Quieres dar de baja o eliminar esta cuenta?'}
+                  </h3>
+                  <p className="text-xs text-zinc-500 font-medium">{accountToDelete.accountName} ({accountToDelete.bankName})</p>
+                </div>
               </div>
-              <div>
-                <h3 className="font-bold text-base text-zinc-950">¿Quieres dar de baja o eliminar esta cuenta?</h3>
-                <p className="text-xs text-zinc-500 font-medium">{accountToDelete.accountName} ({accountToDelete.bankName})</p>
-              </div>
-            </div>
 
-            <p className="text-xs text-zinc-600 leading-relaxed mb-4">
-              Si pulsaste por error, pulsa <strong>Cancelar</strong>. Si venció o ya no la usas pero quieres mantener los años cerrados intactos, pulsa <strong>Dar de baja</strong>. Eliminar la borrará definitivamente de todo el historial.
-            </p>
+              <p className="text-xs text-zinc-600 leading-relaxed mb-4">
+                {isAlreadyArchived ? (
+                  <>
+                    Esta cuenta ya está dada de baja (sus años cerrados se conservan intactos). Si pulsaste por error, pulsa <strong>Cancelar</strong>. Si quieres cambiar las fechas de baja, pulsa <strong>Modificar baja</strong>. <strong>Sí, eliminar</strong> la borrará definitivamente de todo el historial.
+                  </>
+                ) : (
+                  <>
+                    Si pulsaste por error, pulsa <strong>Cancelar</strong>. Si venció o ya no la usas pero quieres mantener los años cerrados intactos, pulsa <strong>Dar de baja</strong>. Eliminar la borrará definitivamente de todo el historial.
+                  </>
+                )}
+              </p>
 
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-zinc-100">
-              {onArchiveAccounts && !accountToDelete.isArchived ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const acc = accountToDelete;
-                    setAccountToDelete(null);
-                    openArchiveAccountModal(acc);
-                  }}
-                  className="flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl transition-colors cursor-pointer"
-                >
-                  <Archive className="w-3.5 h-3.5 text-amber-700" />
-                  <span>Dar de baja (Conservar años)</span>
-                </button>
-              ) : (
-                <div />
-              )}
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAccountToDelete(null)}
-                  className="px-4 py-2 text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-zinc-100 hover:bg-zinc-200/80 rounded-xl transition-colors cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onDeleteAccount) {
-                      onDeleteAccount(accountToDelete.id, accountToDelete.accountName);
-                    }
-                    setAccountToDelete(null);
-                  }}
-                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-95 rounded-xl transition-all shadow-xs cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Sí, eliminar
-                </button>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-zinc-100">
+                {(onSaveArchivePeriods || onArchiveAccounts) ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const acc = accountToDelete;
+                      setAccountToDelete(null);
+                      openArchiveAccountModal(acc);
+                    }}
+                    className="flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl transition-colors cursor-pointer"
+                  >
+                    <Archive className="w-3.5 h-3.5 text-amber-700" />
+                    <span>{isAlreadyArchived ? 'Modificar baja' : 'Dar de baja (Conservar años)'}</span>
+                  </button>
+                ) : (
+                  <div />
+                )}
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAccountToDelete(null)}
+                    className="px-4 py-2 text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-zinc-100 hover:bg-zinc-200/80 rounded-xl transition-colors cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onDeleteAccount) {
+                        onDeleteAccount(accountToDelete.id, accountToDelete.accountName);
+                      }
+                      setAccountToDelete(null);
+                    }}
+                    className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-95 rounded-xl transition-all shadow-xs cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Sí, eliminar
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal para Dar de Baja / Archivar Banco o Depósito conservando años cerrados */}
       {archiveModalTarget && (
