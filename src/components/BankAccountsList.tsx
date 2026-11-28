@@ -163,19 +163,13 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
   };
 
   const openArchiveBankModal = (group: { bankId: string; bankName: string; accounts: BankAccount[] }) => {
-    // Incluir todas las cuentas de este banco (corrientes, ahorro, depósitos, valores)
-    const allBankAccs = effectiveAccounts.filter((a) =>
-      group.bankId === 'other'
-        ? a.bankId === 'other' && a.bankName === group.bankName
-        : a.bankId === group.bankId
-    );
-    const targetAccs = allBankAccs.length > 0 ? allBankAccs : group.accounts;
+    const targetAccs = group.accounts;
     setArchiveFromMonth(nextJanuaryStr);
     setArchiveReason('Banco cancelado');
     setArchiveModalTarget({
       mode: 'bank',
-      title: `Dar de baja entidad ${group.bankName}`,
-      subtitle: `${targetAccs.length} ${targetAccs.length === 1 ? 'producto asociado' : 'productos asociados'}`,
+      title: `Dar de baja cuentas de ${group.bankName}`,
+      subtitle: `${targetAccs.length} ${targetAccs.length === 1 ? 'cuenta asociada' : 'cuentas asociadas'}`,
       accounts: targetAccs
     });
   };
@@ -328,20 +322,20 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
         />
 
         <div>
-          {/* Header row with card type, contactless icon, and actions */}
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <div className="flex items-center gap-2">
+          {/* Top row: card type & status badge (never clipped) */}
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2 min-w-0">
               {isInvestment ? (
-                <div className="w-7 h-5 rounded-xs bg-emerald-100 border border-emerald-300 flex items-center justify-center text-[#0E6A3B] shadow-2xs">
+                <div className="w-7 h-5 rounded-xs bg-emerald-100 border border-emerald-300 flex items-center justify-center text-[#0E6A3B] shadow-2xs shrink-0">
                   <TrendingUp className="w-3.5 h-3.5" />
                 </div>
               ) : isDeposit ? (
-                <div className="w-7 h-5 rounded-xs bg-sky-100 border border-sky-300 flex items-center justify-center text-sky-700 shadow-2xs">
+                <div className="w-7 h-5 rounded-xs bg-sky-100 border border-sky-300 flex items-center justify-center text-sky-700 shadow-2xs shrink-0">
                   <Landmark className="w-3.5 h-3.5" />
                 </div>
               ) : (
                 /* Mini gold EMV chip graphic */
-                <div className="w-7 h-5 rounded-xs bg-amber-200/80 border border-amber-300/80 flex items-center justify-center p-0.5 shadow-2xs">
+                <div className="w-7 h-5 rounded-xs bg-amber-200/80 border border-amber-300/80 flex items-center justify-center p-0.5 shadow-2xs shrink-0">
                   <div className="w-full h-full border border-amber-400/60 rounded-[1px] grid grid-cols-2 gap-0.5">
                     <div className="bg-amber-300/40"></div>
                     <div className="bg-amber-300/40"></div>
@@ -349,90 +343,100 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                 </div>
               )}
 
-              <Wifi className="w-3.5 h-3.5 text-zinc-400 rotate-90" />
+              <Wifi className="w-3.5 h-3.5 text-zinc-400 rotate-90 shrink-0" />
 
-              <span className={`text-[11px] font-extrabold uppercase tracking-wider ${
+              <span className={`text-[11px] font-extrabold uppercase tracking-wider truncate ${
                 isInvestment ? 'text-[#0E6A3B]' : isDeposit ? 'text-sky-700' : 'text-zinc-600'
               }`}>
                 {isInvestment ? 'Cuenta de Valores' : isDeposit ? 'Depósito Plazo Fijo' : isCredit ? 'Tarjeta Crédito' : isSavings ? 'Ahorro' : 'Cuenta Corriente'}
               </span>
             </div>
 
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => {
-                  if (isCurrentMonthLocked && selectedMonth) {
-                    alert(`El mes de ${formatMonthName(selectedMonth)} está blindado oficialmente para proteger los saldos bancarios. Para ajustar o sincronizar un saldo, primero debes desblindar el mes pulsando el candado verde en la cabecera.`);
-                    return;
-                  }
-                  setAccountToSyncBalance(account);
-                }}
-                className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg transition-all cursor-pointer ${
-                  isCurrentMonthLocked
-                    ? 'text-zinc-600 bg-zinc-100 hover:bg-zinc-200 border border-zinc-300'
-                    : 'text-zinc-700 bg-zinc-100 hover:bg-zinc-200/90 border border-zinc-200'
-                }`}
-                title={isCurrentMonthLocked ? 'Mes blindado: desblinda primero para modificar saldos' : `Ajustar o sincronizar saldo de ${account.accountName}`}
+            {account.isArchived ? (
+              <span
+                className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded-full shrink-0"
+                title={`Dado de baja desde ${formatMonthName(account.archivedFromMonth || '')}`}
               >
-                {isCurrentMonthLocked ? <Lock className="w-3 h-3 text-[#0E6A3B]" /> : <RefreshCw className="w-3 h-3 text-[#0E6A3B]" />}
-                <span>Saldo</span>
+                <Archive className="w-3 h-3 text-amber-700" />
+                Baja {account.archivedFromMonth || ''}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full shrink-0">
+                <ShieldCheck className="w-3 h-3 text-[#0E6A3B]" />
+                Activa
+              </span>
+            )}
+          </div>
+
+          {/* Action toolbar: wraps cleanly so all buttons including "Dar de baja" are always visible */}
+          <div className="flex flex-wrap items-center gap-1.5 mb-3 pb-2.5 border-b border-zinc-100">
+            <button
+              onClick={() => {
+                if (isCurrentMonthLocked && selectedMonth) {
+                  alert(`El mes de ${formatMonthName(selectedMonth)} está blindado oficialmente para proteger los saldos bancarios. Para ajustar o sincronizar un saldo, primero debes desblindar el mes pulsando el candado verde en la cabecera.`);
+                  return;
+                }
+                setAccountToSyncBalance(account);
+              }}
+              className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded-lg transition-all cursor-pointer ${
+                isCurrentMonthLocked
+                  ? 'text-zinc-600 bg-zinc-100 hover:bg-zinc-200 border border-zinc-300'
+                  : 'text-zinc-700 bg-zinc-100 hover:bg-zinc-200/90 border border-zinc-200'
+              }`}
+              title={isCurrentMonthLocked ? 'Mes blindado: desblinda primero para modificar saldos' : `Ajustar o sincronizar saldo de ${account.accountName}`}
+            >
+              {isCurrentMonthLocked ? <Lock className="w-3 h-3 text-[#0E6A3B]" /> : <RefreshCw className="w-3 h-3 text-[#0E6A3B]" />}
+              <span>Saldo</span>
+            </button>
+
+            {onOpenImportModal && (
+              <button
+                onClick={() => onOpenImportModal(account.id)}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 px-2 py-1 rounded-lg transition-all cursor-pointer"
+                title={`Importar extracto Excel/CSV directamente a esta cuenta (${account.accountName})`}
+              >
+                <FileSpreadsheet className="w-3 h-3 text-[#0E6A3B]" />
+                <span>Importar</span>
               </button>
-              {onOpenImportModal && (
-                <button
-                  onClick={() => onOpenImportModal(account.id)}
-                  className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded-lg transition-all cursor-pointer"
-                  title={`Importar extracto Excel/CSV directamente a esta cuenta (${account.accountName})`}
-                >
-                  <FileSpreadsheet className="w-3 h-3 text-[#0E6A3B]" />
-                  <span>Importar</span>
-                </button>
-              )}
-              {account.isArchived ? (
-                <span
-                  className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded-full"
-                  title={`Dado de baja desde ${formatMonthName(account.archivedFromMonth || '')}`}
-                >
-                  <Archive className="w-3 h-3 text-amber-700" />
-                  Baja desde {account.archivedFromMonth || ''}
-                </span>
-              ) : (
-                <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                  <ShieldCheck className="w-3 h-3 text-[#0E6A3B]" />
-                  Activa
-                </span>
-              )}
+            )}
+
+            {onArchiveAccounts && !account.isArchived && (
+              <button
+                type="button"
+                onClick={() => openArchiveAccountModal(account)}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 px-2 py-1 rounded-lg transition-all cursor-pointer"
+                title="Dar de baja esta cuenta/depósito para los próximos meses o años conservando los años cerrados"
+              >
+                <Archive className="w-3 h-3 text-amber-700" />
+                <span>Dar de baja</span>
+              </button>
+            )}
+
+            {onReactivateAccounts && account.isArchived && (
+              <button
+                type="button"
+                onClick={() => onReactivateAccounts([account.id])}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] px-2 py-1 rounded-lg transition-all cursor-pointer"
+                title="Reanudar / reactivar este producto"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reanudar</span>
+              </button>
+            )}
+
+            <div className="flex items-center gap-1 ml-auto">
               <button
                 onClick={() => onEditAccount(account)}
-                className="p-1 text-zinc-500 hover:text-zinc-900 rounded-md hover:bg-zinc-100 transition-colors cursor-pointer"
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 rounded-lg hover:bg-zinc-100 border border-transparent hover:border-zinc-200 transition-colors cursor-pointer"
                 title="Editar cuenta (nombre, tipo de producto, banco)"
               >
                 <Edit2 className="w-3.5 h-3.5" />
               </button>
-              {onArchiveAccounts && !account.isArchived && (
-                <button
-                  type="button"
-                  onClick={() => openArchiveAccountModal(account)}
-                  className="p-1 text-zinc-400 hover:text-amber-700 rounded-md hover:bg-amber-50 transition-colors cursor-pointer"
-                  title="Dar de baja / archivar para próximos meses o años (conserva historial cerrado)"
-                >
-                  <Archive className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {onReactivateAccounts && account.isArchived && (
-                <button
-                  type="button"
-                  onClick={() => onReactivateAccounts([account.id])}
-                  className="p-1 text-amber-700 hover:text-[#0E6A3B] rounded-md hover:bg-emerald-50 transition-colors cursor-pointer"
-                  title="Reanudar / reactivar producto"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-              )}
               {onDeleteAccount && (
                 <button
                   type="button"
                   onClick={() => setAccountToDelete(account)}
-                  className="p-1 text-zinc-400 hover:text-rose-600 rounded-md hover:bg-rose-50 transition-colors cursor-pointer"
+                  className="p-1.5 text-zinc-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors cursor-pointer"
                   title="Eliminar cuenta permanentemente"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -870,19 +874,6 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                     <span>Simular</span>
-                  </button>
-                )}
-
-                {/* Botón Dar de baja Banco (conservando años cerrados) */}
-                {onArchiveAccounts && (
-                  <button
-                    type="button"
-                    onClick={() => openArchiveBankModal(group)}
-                    className="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-900 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 border border-amber-300/90 rounded-xl transition-colors cursor-pointer shadow-2xs"
-                    title={`Dar de baja ${group.bankName} para próximos años conservando el historial de años cerrados`}
-                  >
-                    <Archive className="w-3.5 h-3.5 text-amber-700" />
-                    <span>Dar de baja</span>
                   </button>
                 )}
 
