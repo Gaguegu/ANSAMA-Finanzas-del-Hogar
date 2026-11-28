@@ -33,6 +33,10 @@ export interface BankAccount {
   textColor: string;
   bgLight: string;
   borderColor: string;
+  isArchived?: boolean;       // true si el depósito venció o la cuenta/banco se canceló o dio de baja
+  archivedAt?: string;        // Fecha ISO en la que se dio de baja/archivó
+  archivedFromMonth?: string; // Mes YYYY-MM a partir del cual deja de mostrarse (ej. '2027-01')
+  archiveReason?: string;     // Motivo de la baja (ej. 'Depósito vencido', 'Banco cancelado')
 }
 
 export interface TransactionCategory {

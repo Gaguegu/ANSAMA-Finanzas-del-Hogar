@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, CheckCircle2, Lock } from 'lucide-react';
 import { BankAccount, TransactionCategory, Transaction, MonthClosure } from '../types';
-import { parseCurrencyInput, formatCurrency, formatMonthName, isMonthLocked } from '../utils/storage';
+import { parseCurrencyInput, formatCurrency, formatMonthName, isMonthLocked, isAccountActiveInMonth } from '../utils/storage';
 
 interface TransactionModalProps {
   isOpen: boolean;
@@ -287,11 +287,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               onChange={(e) => setAccountId(e.target.value)}
               className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 text-slate-900 font-medium"
             >
-              {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.bankName} - {acc.accountName} ({acc.accountNumberMasked})
-                </option>
-              ))}
+              {accounts
+                .filter((acc) => acc.id === accountId || isAccountActiveInMonth(acc, (date || '').substring(0, 7)))
+                .map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.bankName} - {acc.accountName} ({acc.accountNumberMasked}){acc.isArchived ? ' [Baja]' : ''}
+                  </option>
+                ))}
             </select>
           </div>
 

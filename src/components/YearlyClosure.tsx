@@ -21,7 +21,7 @@ import {
   Unlock
 } from 'lucide-react';
 import { AppState, BankAccount, Transaction, MonthClosure } from '../types';
-import { formatCurrency, isCapitalTransfer, getAccountBalanceForMonth } from '../utils/storage';
+import { formatCurrency, isCapitalTransfer, getAccountBalanceForMonth, isAccountActiveInYear, isAccountActiveInMonth } from '../utils/storage';
 import { getBenchmarkForYear, matchAccountToBenchmarkKey } from '../data/excel2025Benchmark';
 
 interface YearlyClosureProps {
@@ -89,12 +89,14 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       const auditedBalances: Record<string, number> = {
         ...(existing?.auditedBalances || {})
       };
-      appState.accounts.forEach((acc) => {
-        if (auditedBalances[acc.id] === undefined) {
-          const balInfo = getAccountBalanceForMonth(acc, monthKey, appState.transactions, appState.monthlyClosures);
-          auditedBalances[acc.id] = balInfo.balance;
-        }
-      });
+      appState.accounts
+        .filter((acc) => isAccountActiveInMonth(acc, monthKey))
+        .forEach((acc) => {
+          if (auditedBalances[acc.id] === undefined) {
+            const balInfo = getAccountBalanceForMonth(acc, monthKey, appState.transactions, appState.monthlyClosures);
+            auditedBalances[acc.id] = balInfo.balance;
+          }
+        });
 
       const inc = monthCashflowData?.income ?? existing?.auditedIncome ?? 0;
       const exp = monthCashflowData?.expense ?? existing?.auditedExpense ?? 0;
@@ -125,6 +127,11 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
 
   const handlePrevYear = () => setSelectedYear((y) => Math.max(2025, y - 1));
   const handleNextYear = () => setSelectedYear((y) => Math.min(2030, y + 1));
+
+  // Cuentas vigentes en el ejercicio seleccionado (mantiene intactos años cerrados previos a la baja)
+  const activeAccountsInYear = useMemo(() => {
+    return appState.accounts.filter((a) => isAccountActiveInYear(a, selectedYear));
+  }, [appState.accounts, selectedYear]);
 
   // Filter transactions for the selected year
   const yearTransactions = useMemo(() => {
@@ -233,7 +240,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       const hasAuditedInClosure = closure?.auditedBalances && accounts.some((a) => closure.auditedBalances?.[a.id] !== undefined);
       if (closure && (closure.isClosed || hasAuditedInClosure)) {
         const auditedSum = accounts.reduce((sum, a) => {
-          return sum + (closure.auditedBalances?.[a.id] ?? a.balance);
+          return sum + (closure.auditedBalances?.[a.id] ?? (isAccountActiveInMonth(a, monthKey) ? a.balance : 0));
         }, 0);
         monthlyBalances.push(Math.round(auditedSum * 100) / 100);
 
@@ -420,7 +427,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         accounts: BankAccount[];
       }>();
 
-      appState.accounts.forEach((acc) => {
+      activeAccountsInYear.forEach((acc) => {
         const key = acc.bankId === 'other' ? (acc.bankName || 'other') : acc.bankId;
         if (!bankGroupsMap.has(key)) {
           const displayName = BANK_BRAND_NAMES[acc.bankId] || acc.bankName || acc.bankId.toUpperCase();
@@ -439,7 +446,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
     } else {
       // 2. Agrupar por categoría de producto:
       // A) Cuentas bancarias ordinarias (corrientes, ahorro, crédito) agrupadas por banco
-      const bankingAccounts = appState.accounts.filter(
+      const bankingAccounts = activeAccountsInYear.filter(
         (a) => a.type !== 'investment' && a.type !== 'deposit'
       );
       const bankGroupsMap = new Map<string, {
@@ -468,7 +475,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       groups = Array.from(bankGroupsMap.values());
 
       // B) Cuentas de Valores / Inversión (Fondos, acciones, brokers)
-      const investmentAccounts = appState.accounts.filter((a) => a.type === 'investment');
+      const investmentAccounts = activeAccountsInYear.filter((a) => a.type === 'investment');
       if (investmentAccounts.length > 0) {
         groups.push({
           id: 'investment',
@@ -480,7 +487,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       }
 
       // C) Depósitos a Plazo Fijo
-      const depositAccounts = appState.accounts.filter((a) => a.type === 'deposit');
+      const depositAccounts = activeAccountsInYear.filter((a) => a.type === 'deposit');
       if (depositAccounts.length > 0) {
         groups.push({
           id: 'deposit',
@@ -521,7 +528,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         ...entityStats
       };
     });
-  }, [appState.accounts, appState.transactions, appState.monthlyClosures, selectedYear, viewGrouping]);
+  }, [activeAccountsInYear, appState.transactions, appState.monthlyClosures, selectedYear, viewGrouping]);
 
   // Toggle all entities expanded
   const areAllExpanded = useMemo(() => {
@@ -696,7 +703,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
 
   // Cashflow desglosado para cada una de las cuentas individuales
   const allAccountsMonthlyCashflow = useMemo(() => {
-    return appState.accounts.map((acc) => {
+    return activeAccountsInYear.map((acc) => {
       const benchKey = matchAccountToBenchmarkKey(acc);
 
       const months = MONTH_NAMES_SHORT.map((name, idx) => {
@@ -748,7 +755,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         hasYearActivity: months.some((m) => m.hasActivity)
       };
     });
-  }, [appState.accounts, yearTransactions, selectedYear, savingsViewMode, currentBenchmark]);
+  }, [activeAccountsInYear, yearTransactions, selectedYear, savingsViewMode, currentBenchmark]);
 
   // Datos activos del flujo según el filtro seleccionado
   const activeCashflowData = useMemo(() => {
@@ -768,7 +775,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
 
     if (cashflowAccountFilter.startsWith('bank-')) {
       const bankKey = cashflowAccountFilter.replace('bank-', '');
-      const bankAccs = appState.accounts.filter(
+      const bankAccs = activeAccountsInYear.filter(
         (a) => (a.bankId === 'other' ? a.bankName : a.bankId) === bankKey
       );
       const bankName = bankAccs[0]?.bankName || bankKey.toUpperCase();
@@ -897,7 +904,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
     totalYearIncome,
     totalYearExpense,
     totalYearNet,
-    appState.accounts,
+    activeAccountsInYear,
     yearTransactions,
     selectedYear,
     allAccountsMonthlyCashflow
@@ -1831,7 +1838,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
                   </optgroup>
                 )}
                 <optgroup label="── Cuentas Individuales ──">
-                  {appState.accounts.map((acc) => (
+                  {activeAccountsInYear.map((acc) => (
                     <option key={`acc-${acc.id}`} value={`acc-${acc.id}`}>
                       💳 {acc.bankName} — {acc.accountName} ({acc.accountNumberMasked || acc.type})
                     </option>

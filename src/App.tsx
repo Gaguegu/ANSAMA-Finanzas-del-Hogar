@@ -18,7 +18,8 @@ import {
   lockHistoricalExercise,
   restoreAuditedClosuresFromBenchmark,
   isMonthLocked,
-  getLatestLockedMonth
+  getLatestLockedMonth,
+  isAccountActiveInMonth
 } from './utils/storage';
 import { detectYieldFromTransaction, createAutoYieldRecord } from './utils/yieldDetection';
 import { reconcileAndCategorizeAll, normalizeConceptForMatching, areTransactionsSimilar } from './utils/reconciliation';
@@ -722,6 +723,79 @@ export default function App() {
     triggerNotification(`Entidad "${bankName}" y sus ${accountIds.length} cuenta(s) asociadas han sido eliminadas.`);
   };
 
+  // Dar de baja / archivar cuentas, depósitos o un banco entero a partir de un mes/año determinado,
+  // conservando intacto todo el historial de años y meses cerrados anteriores.
+  const handleArchiveAccounts = (
+    accountIds: string[],
+    archivedFromMonth: string,
+    archiveReason: string = 'Vencimiento / Cancelación'
+  ) => {
+    if (accountIds.length === 0) return;
+    const idSet = new Set(accountIds);
+    const nowIso = new Date().toISOString();
+
+    const updatedAccounts = appState.accounts.map((acc) => {
+      if (!idSet.has(acc.id)) return acc;
+      return {
+        ...acc,
+        isArchived: true,
+        archivedAt: nowIso,
+        archivedFromMonth,
+        archiveReason: archiveReason.trim() || 'Vencimiento / Cancelación'
+      };
+    });
+
+    const newState: AppState = {
+      ...appState,
+      accounts: updatedAccounts
+    };
+
+    setAppState(newState);
+    saveAppState(newState);
+
+    const affected = appState.accounts.filter((a) => idSet.has(a.id));
+    const label = affected.length === 1
+      ? `"${affected[0].accountName}" (${affected[0].bankName})`
+      : `${affected.length} cuentas/depósitos`;
+
+    triggerNotification(
+      `Baja registrada para ${label} desde ${formatMonthName(archivedFromMonth)}. Los meses y años anteriores permanecen intactos y puedes reanudarlo en "Vencidos y Cancelados".`,
+      'info'
+    );
+  };
+
+  // Reanudar / reactivar cuentas, depósitos o un banco entero previamente vencido o cancelado
+  const handleReactivateAccounts = (accountIds: string[]) => {
+    if (accountIds.length === 0) return;
+    const idSet = new Set(accountIds);
+
+    const updatedAccounts = appState.accounts.map((acc) => {
+      if (!idSet.has(acc.id)) return acc;
+      return {
+        ...acc,
+        isArchived: false,
+        archivedAt: undefined,
+        archivedFromMonth: undefined,
+        archiveReason: undefined
+      };
+    });
+
+    const newState: AppState = {
+      ...appState,
+      accounts: updatedAccounts
+    };
+
+    setAppState(newState);
+    saveAppState(newState);
+
+    const affected = appState.accounts.filter((a) => idSet.has(a.id));
+    const label = affected.length === 1
+      ? `"${affected[0].accountName}" (${affected[0].bankName})`
+      : `${affected.length} cuentas/depósitos`;
+
+    triggerNotification(`${label} reactivado correctamente y visible de nuevo en tus saldos activos.`, 'success');
+  };
+
   // Simulate bank synchronization
   const handleExecuteSync = async (targetBankId?: 'bbva' | 'santander') => {
     setIsSyncing(true);
@@ -839,10 +913,12 @@ export default function App() {
         return;
       }
       const auditedBalances: Record<string, number> = {};
-      appState.accounts.forEach((acc) => {
-        const info = getAccountBalanceForMonth(acc, monthKey, appState.transactions, appState.monthlyClosures);
-        auditedBalances[acc.id] = info.balance;
-      });
+      appState.accounts
+        .filter((acc) => isAccountActiveInMonth(acc, monthKey))
+        .forEach((acc) => {
+          const info = getAccountBalanceForMonth(acc, monthKey, appState.transactions, appState.monthlyClosures);
+          auditedBalances[acc.id] = info.balance;
+        });
 
       const updated: MonthClosure = {
         ...(closure || { month: monthKey }),
@@ -1049,18 +1125,25 @@ export default function App() {
   const latestAvailableMonth = availableMonths[0] || latestLockedMonth;
   const isCurrentPatrimonioMonth = patrimonioMonth === latestLockedMonth;
 
-  // Cuentas con saldos y fechas reconstruidos para el mes seleccionado en Patrimonio
+  // Cuentas dadas de baja (vencidas o canceladas) disponibles para consulta o reactivación
+  const archivedAccounts = useMemo(() => {
+    return appState.accounts.filter((acc) => Boolean(acc.isArchived));
+  }, [appState.accounts]);
+
+  // Cuentas vigentes en el mes seleccionado con saldos y fechas reconstruidos
   const effectivePatrimonioAccounts = useMemo(() => {
-    return appState.accounts.map((acc) => {
-      const info = getAccountBalanceForMonth(acc, patrimonioMonth, appState.transactions, appState.monthlyClosures);
-      return {
-        ...acc,
-        balance: info.balance,
-        balanceDate: info.balanceDate,
-        balanceSourceLabel: info.label,
-        isAudited: info.isAudited
-      };
-    });
+    return appState.accounts
+      .filter((acc) => isAccountActiveInMonth(acc, patrimonioMonth))
+      .map((acc) => {
+        const info = getAccountBalanceForMonth(acc, patrimonioMonth, appState.transactions, appState.monthlyClosures);
+        return {
+          ...acc,
+          balance: info.balance,
+          balanceDate: info.balanceDate,
+          balanceSourceLabel: info.label,
+          isAudited: info.isAudited
+        };
+      });
   }, [appState.accounts, patrimonioMonth, appState.transactions, appState.monthlyClosures]);
 
   return (
@@ -1156,6 +1239,7 @@ export default function App() {
               <div className="lg:col-span-7">
                 <BankAccountsList
                   accounts={effectivePatrimonioAccounts}
+                  archivedAccounts={archivedAccounts}
                   transactions={appState.transactions}
                   selectedMonth={patrimonioMonth}
                   monthlyClosures={appState.monthlyClosures}
@@ -1169,6 +1253,8 @@ export default function App() {
                   onSaveAccount={handleSaveAccount}
                   onDeleteAccount={handleDeleteAccount}
                   onDeleteBank={handleDeleteBank}
+                  onArchiveAccounts={handleArchiveAccounts}
+                  onReactivateAccounts={handleReactivateAccounts}
                   onOpenImportModal={handleOpenImportModal}
                   isSyncing={isSyncing}
                 />
@@ -1205,6 +1291,7 @@ export default function App() {
 
             <BankAccountsList
               accounts={effectivePatrimonioAccounts}
+              archivedAccounts={archivedAccounts}
               transactions={appState.transactions}
               selectedMonth={patrimonioMonth}
               monthlyClosures={appState.monthlyClosures}
@@ -1218,6 +1305,8 @@ export default function App() {
               onSaveAccount={handleSaveAccount}
               onDeleteAccount={handleDeleteAccount}
               onDeleteBank={handleDeleteBank}
+              onArchiveAccounts={handleArchiveAccounts}
+              onReactivateAccounts={handleReactivateAccounts}
               onOpenImportModal={handleOpenImportModal}
               isSyncing={isSyncing}
             />
@@ -1399,6 +1488,12 @@ export default function App() {
         }}
         onDeleteAccount={(id) => {
           handleDeleteAccount(id);
+          setAccountToEdit(null);
+          setAccountModalInitialType(undefined);
+          setIsAccountModalOpen(false);
+        }}
+        onReactivateAccount={(id) => {
+          handleReactivateAccounts([id]);
           setAccountToEdit(null);
           setAccountModalInitialType(undefined);
           setIsAccountModalOpen(false);

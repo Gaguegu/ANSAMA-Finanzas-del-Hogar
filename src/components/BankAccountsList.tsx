@@ -21,7 +21,11 @@ import {
   FileSpreadsheet,
   Info,
   Eye,
-  Lock
+  Lock,
+  Archive,
+  RotateCcw,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { BankAccount, Transaction, AccountType, MonthClosure } from '../types';
 import { formatCurrency, formatRelativeTime, formatDate, formatMonthName, recalculateAccountBalanceFromTransactions, getAccountBalanceForMonth, isMonthLocked } from '../utils/storage';
@@ -29,6 +33,7 @@ import { SyncAccountBalanceModal } from './SyncAccountBalanceModal';
 
 interface BankAccountsListProps {
   accounts: BankAccount[];
+  archivedAccounts?: BankAccount[];
   transactions?: Transaction[];
   onSyncBank: (bankId: 'bbva' | 'santander') => void;
   onOpenNewAccountModal: (initialType?: AccountType) => void;
@@ -36,6 +41,8 @@ interface BankAccountsListProps {
   onSaveAccount?: (account: BankAccount) => void;
   onDeleteAccount?: (accountId: string, accountName?: string) => void;
   onDeleteBank?: (bankId: string, bankName: string, accountIds: string[]) => void;
+  onArchiveAccounts?: (accountIds: string[], archivedFromMonth: string, archiveReason?: string) => void;
+  onReactivateAccounts?: (accountIds: string[]) => void;
   onOpenImportModal?: (targetAccountId?: string) => void;
   isSyncing: boolean;
   selectedMonth?: string;
@@ -44,6 +51,7 @@ interface BankAccountsListProps {
 
 export const BankAccountsList: React.FC<BankAccountsListProps> = ({
   accounts,
+  archivedAccounts = [],
   transactions,
   onSyncBank,
   onOpenNewAccountModal,
@@ -51,6 +59,8 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
   onSaveAccount,
   onDeleteAccount,
   onDeleteBank,
+  onArchiveAccounts,
+  onReactivateAccounts,
   onOpenImportModal,
   isSyncing,
   selectedMonth,
@@ -67,6 +77,22 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
     accounts: BankAccount[];
     total: number;
   } | null>(null);
+
+  // Panel desplegable para consultar y reactivar bancos/depósitos vencidos o cancelados
+  const [showArchivedPanel, setShowArchivedPanel] = useState<boolean>(false);
+
+  // Modal para dar de baja / archivar un depósito, cuenta o banco entero sin borrar años cerrados
+  const [archiveModalTarget, setArchiveModalTarget] = useState<{
+    mode: 'account' | 'bank';
+    title: string;
+    subtitle: string;
+    accounts: BankAccount[];
+  } | null>(null);
+  const [archiveFromMonth, setArchiveFromMonth] = useState<string>(() => {
+    const yr = new Date().getFullYear() + 1;
+    return `${yr}-01`;
+  });
+  const [archiveReason, setArchiveReason] = useState<string>('Depósito vencido');
 
   // Cuentas cuyo aviso de movimientos posteriores ha sido descartado por el usuario
   const [dismissedWarnings, setDismissedWarnings] = useState<Set<string>>(() => {
@@ -117,6 +143,65 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 1800);
   };
+
+  const baseMonthStr = selectedMonth || currentMonthPrefix;
+  const [baseYearNum, baseMonthNum] = baseMonthStr.split('-').map((n) => parseInt(n, 10));
+  const nextJanuaryStr = `${baseYearNum + 1}-01`;
+  const nextMonthStr = baseMonthNum === 12
+    ? `${baseYearNum + 1}-01`
+    : `${baseYearNum}-${String(baseMonthNum + 1).padStart(2, '0')}`;
+
+  const openArchiveAccountModal = (acc: BankAccount) => {
+    setArchiveFromMonth(nextJanuaryStr);
+    setArchiveReason(acc.type === 'deposit' ? 'Depósito vencido' : acc.type === 'investment' ? 'Cartera liquidada' : 'Cuenta cerrada');
+    setArchiveModalTarget({
+      mode: 'account',
+      title: `Dar de baja ${acc.type === 'deposit' ? 'Depósito' : 'Cuenta'}`,
+      subtitle: `${acc.accountName} (${acc.bankName})`,
+      accounts: [acc]
+    });
+  };
+
+  const openArchiveBankModal = (group: { bankId: string; bankName: string; accounts: BankAccount[] }) => {
+    // Incluir todas las cuentas de este banco (corrientes, ahorro, depósitos, valores)
+    const allBankAccs = effectiveAccounts.filter((a) =>
+      group.bankId === 'other'
+        ? a.bankId === 'other' && a.bankName === group.bankName
+        : a.bankId === group.bankId
+    );
+    const targetAccs = allBankAccs.length > 0 ? allBankAccs : group.accounts;
+    setArchiveFromMonth(nextJanuaryStr);
+    setArchiveReason('Banco cancelado');
+    setArchiveModalTarget({
+      mode: 'bank',
+      title: `Dar de baja entidad ${group.bankName}`,
+      subtitle: `${targetAccs.length} ${targetAccs.length === 1 ? 'producto asociado' : 'productos asociados'}`,
+      accounts: targetAccs
+    });
+  };
+
+  // Agrupar cuentas archivadas por entidad bancaria para el panel de Vencidos y Cancelados
+  const archivedBankGroups = useMemo(() => {
+    const map = new Map<string, {
+      bankId: string;
+      bankName: string;
+      color: string;
+      accounts: BankAccount[];
+    }>();
+    for (const acc of archivedAccounts) {
+      const key = acc.bankId === 'other' ? (acc.bankName || 'other') : acc.bankId;
+      if (!map.has(key)) {
+        map.set(key, {
+          bankId: acc.bankId,
+          bankName: acc.bankName,
+          color: acc.color || '#64748b',
+          accounts: []
+        });
+      }
+      map.get(key)!.accounts.push(acc);
+    }
+    return Array.from(map.values());
+  }, [archivedAccounts]);
 
   // Compute transactions associated with bank selected for deletion
   const bankTransactionsCount = useMemo(() => {
@@ -302,10 +387,20 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                   <span>Importar</span>
                 </button>
               )}
-              <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                <ShieldCheck className="w-3 h-3 text-[#0E6A3B]" />
-                Activa
-              </span>
+              {account.isArchived ? (
+                <span
+                  className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded-full"
+                  title={`Dado de baja desde ${formatMonthName(account.archivedFromMonth || '')}`}
+                >
+                  <Archive className="w-3 h-3 text-amber-700" />
+                  Baja desde {account.archivedFromMonth || ''}
+                </span>
+              ) : (
+                <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                  <ShieldCheck className="w-3 h-3 text-[#0E6A3B]" />
+                  Activa
+                </span>
+              )}
               <button
                 onClick={() => onEditAccount(account)}
                 className="p-1 text-zinc-500 hover:text-zinc-900 rounded-md hover:bg-zinc-100 transition-colors cursor-pointer"
@@ -313,12 +408,32 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
               >
                 <Edit2 className="w-3.5 h-3.5" />
               </button>
+              {onArchiveAccounts && !account.isArchived && (
+                <button
+                  type="button"
+                  onClick={() => openArchiveAccountModal(account)}
+                  className="p-1 text-zinc-400 hover:text-amber-700 rounded-md hover:bg-amber-50 transition-colors cursor-pointer"
+                  title="Dar de baja / archivar para próximos meses o años (conserva historial cerrado)"
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {onReactivateAccounts && account.isArchived && (
+                <button
+                  type="button"
+                  onClick={() => onReactivateAccounts([account.id])}
+                  className="p-1 text-amber-700 hover:text-[#0E6A3B] rounded-md hover:bg-emerald-50 transition-colors cursor-pointer"
+                  title="Reanudar / reactivar producto"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              )}
               {onDeleteAccount && (
                 <button
                   type="button"
                   onClick={() => setAccountToDelete(account)}
                   className="p-1 text-zinc-400 hover:text-rose-600 rounded-md hover:bg-rose-50 transition-colors cursor-pointer"
-                  title="Eliminar cuenta"
+                  title="Eliminar cuenta permanentemente"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -494,14 +609,178 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
           </div>
         </div>
 
-        <button
-          onClick={() => onOpenNewAccountModal('checking')}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] rounded-xl transition-all self-start sm:self-auto cursor-pointer shadow-xs active:scale-95"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          Añadir Cuenta
-        </button>
+        <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
+          {(onArchiveAccounts || onReactivateAccounts) && (
+            <button
+              type="button"
+              onClick={() => setShowArchivedPanel((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer shadow-2xs ${
+                showArchivedPanel
+                  ? 'bg-amber-700 text-white border-amber-800'
+                  : archivedAccounts.length > 0
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                    : 'bg-zinc-50 hover:bg-zinc-100 text-zinc-700 border-zinc-200'
+              }`}
+              title="Consultar depósitos vencidos y bancos o cuentas canceladas para poder reanudarlos en cualquier momento"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>Vencidos y Cancelados</span>
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                showArchivedPanel
+                  ? 'bg-white/20 text-white'
+                  : archivedAccounts.length > 0
+                    ? 'bg-amber-200 text-amber-950'
+                    : 'bg-zinc-200 text-zinc-700'
+              }`}>
+                {archivedAccounts.length}
+              </span>
+              {showArchivedPanel ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          )}
+
+          <button
+            onClick={() => onOpenNewAccountModal('checking')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] rounded-xl transition-all cursor-pointer shadow-xs active:scale-95"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Añadir Cuenta
+          </button>
+        </div>
       </div>
+
+      {/* Panel Desplegable: Bancos, Cuentas y Depósitos Vencidos o Cancelados */}
+      {showArchivedPanel && (
+        <div className="bg-amber-50/40 border-2 border-amber-400/60 rounded-2xl p-4 sm:p-5 space-y-4 shadow-sm animate-in fade-in">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-amber-200/80">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center shrink-0">
+                <Archive className="w-4.5 h-4.5" />
+              </div>
+              <div>
+                <h4 className="text-sm sm:text-base font-black text-zinc-950">
+                  Bancos, Cuentas y Depósitos Vencidos o Cancelados
+                </h4>
+                <p className="text-[11px] text-zinc-600 leading-snug">
+                  Ocultos en los meses posteriores a su baja para mantener limpio el nuevo año, pero sus datos permanecen intactos en los años cerrados. Pulsa <strong>Reanudar / Activar</strong> si vuelves a contratarlos.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowArchivedPanel(false)}
+              className="self-end sm:self-auto px-2.5 py-1 text-xs font-bold text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200 rounded-lg cursor-pointer"
+            >
+              Ocultar
+            </button>
+          </div>
+
+          {archivedAccounts.length === 0 ? (
+            <div className="bg-white/80 border border-dashed border-amber-300 rounded-xl p-6 text-center space-y-1.5">
+              <p className="text-xs font-bold text-zinc-800">
+                No tienes ningún banco ni depósito en estado vencido o cancelado.
+              </p>
+              <p className="text-[11px] text-zinc-500 max-w-lg mx-auto">
+                Cuando venza un depósito o canceles un banco al cerrar el año, pulsa el icono <Archive className="w-3 h-3 inline text-amber-700" /> <strong>Dar de baja</strong> en la tarjeta del depósito o en la cabecera del banco para retirarlo de los próximos años sin perder los años cerrados.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {archivedBankGroups.map((group) => (
+                <div
+                  key={`arch-${group.bankId}-${group.bankName}`}
+                  className="bg-white rounded-xl border border-amber-200/90 overflow-hidden shadow-2xs"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 bg-zinc-50/90 border-b border-zinc-200/80">
+                    <div className="flex items-center gap-2.5">
+                      <span
+                        className="w-3 h-3 rounded-full shrink-0"
+                        style={{ backgroundColor: group.color }}
+                      />
+                      <span className="font-black text-sm text-zinc-900">{group.bankName}</span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200">
+                        {group.accounts.length} {group.accounts.length === 1 ? 'producto dado de baja' : 'productos dados de baja'}
+                      </span>
+                    </div>
+
+                    {onReactivateAccounts && group.accounts.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => onReactivateAccounts(group.accounts.map((a) => a.id))}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] rounded-lg shadow-2xs transition-colors cursor-pointer self-start sm:self-auto"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Reanudar Todo el Banco</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="divide-y divide-zinc-100">
+                    {group.accounts.map((acc) => (
+                      <div
+                        key={acc.id}
+                        className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-amber-50/30 transition-colors"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-sm text-zinc-950">{acc.accountName}</span>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                              acc.type === 'deposit'
+                                ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                : acc.type === 'investment'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-zinc-100 text-zinc-700 border-zinc-200'
+                            }`}>
+                              {acc.type === 'deposit' ? 'Depósito Plazo Fijo' : acc.type === 'investment' ? 'Cuenta Valores' : acc.type === 'savings' ? 'Ahorro' : 'Cuenta Corriente'}
+                            </span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300">
+                              {acc.archiveReason || 'Vencido / Cancelado'}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-500">
+                            <span className="font-mono">{acc.accountNumberMasked}</span>
+                            <span>•</span>
+                            <span className="font-semibold text-amber-900">
+                              Oculto desde: {formatMonthName(acc.archivedFromMonth || '')}
+                            </span>
+                            <span>•</span>
+                            <span>
+                              Último saldo registrado: <strong className="text-zinc-800 font-feature-settings-tnum">{formatCurrency(acc.balance)}</strong>
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {onReactivateAccounts && (
+                            <button
+                              type="button"
+                              onClick={() => onReactivateAccounts([acc.id])}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] rounded-xl shadow-2xs transition-all cursor-pointer active:scale-95"
+                              title="Volver a activar este depósito, cuenta o banco para los meses y años actuales"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Reanudar / Activar</span>
+                            </button>
+                          )}
+                          {onDeleteAccount && (
+                            <button
+                              type="button"
+                              onClick={() => setAccountToDelete(acc)}
+                              className="p-1.5 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-transparent hover:border-rose-200 transition-colors cursor-pointer"
+                              title="Eliminar definitivamente de todo el historial"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Empty State when 0 accounts */}
       {accounts.length === 0 && (
@@ -591,6 +870,19 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                     <span>Simular</span>
+                  </button>
+                )}
+
+                {/* Botón Dar de baja Banco (conservando años cerrados) */}
+                {onArchiveAccounts && (
+                  <button
+                    type="button"
+                    onClick={() => openArchiveBankModal(group)}
+                    className="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-900 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 border border-amber-300/90 rounded-xl transition-colors cursor-pointer shadow-2xs"
+                    title={`Dar de baja ${group.bankName} para próximos años conservando el historial de años cerrados`}
+                  >
+                    <Archive className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Dar de baja</span>
                   </button>
                 )}
 
@@ -788,28 +1080,47 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
               </div>
             </div>
 
-            <div className="mt-6 flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-100">
-              <button
-                type="button"
-                onClick={() => setBankToDelete(null)}
-                className="px-4 py-2 text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-zinc-100 hover:bg-zinc-200/80 rounded-xl transition-colors cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const accountIds = bankToDelete.accounts.map((a) => a.id);
-                  if (onDeleteBank) {
-                    onDeleteBank(bankToDelete.bankId, bankToDelete.bankName, accountIds);
-                  }
-                  setBankToDelete(null);
-                }}
-                className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-95 rounded-xl transition-all shadow-xs cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Sí, eliminar {bankToDelete.bankName}
-              </button>
+            <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-zinc-100">
+              {onArchiveAccounts ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = bankToDelete;
+                    setBankToDelete(null);
+                    openArchiveBankModal(target);
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl transition-colors cursor-pointer"
+                  title="Recomendado: oculta este banco en próximos años pero conserva intactos todos los años cerrados"
+                >
+                  <Archive className="w-3.5 h-3.5 text-amber-700" />
+                  <span>Mejor Dar de Baja (Conservar historial)</span>
+                </button>
+              ) : (
+                <div />
+              )}
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBankToDelete(null)}
+                  className="px-4 py-2 text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-zinc-100 hover:bg-zinc-200/80 rounded-xl transition-colors cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const accountIds = bankToDelete.accounts.map((a) => a.id);
+                    if (onDeleteBank) {
+                      onDeleteBank(bankToDelete.bankId, bankToDelete.bankName, accountIds);
+                    }
+                    setBankToDelete(null);
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-95 rounded-xl transition-all shadow-xs cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Sí, eliminar {bankToDelete.bankName}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -830,29 +1141,214 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
             </div>
 
             <p className="text-xs text-zinc-600 leading-relaxed mb-4">
-              Esta cuenta y sus movimientos asociados se eliminarán de tu panel. Si se trata de una cuenta que no es tuya o de una cuenta de prueba, puedes eliminarla con total seguridad.
+              Esta cuenta y todos sus movimientos históricos se eliminarán definitivamente de la aplicación, incluidos años cerrados. Si venció o se canceló tras cerrar el año, es mejor <strong>darla de baja</strong> para conservar los años anteriores intactos.
             </p>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-zinc-100">
+              {onArchiveAccounts && !accountToDelete.isArchived ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const acc = accountToDelete;
+                    setAccountToDelete(null);
+                    openArchiveAccountModal(acc);
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl transition-colors cursor-pointer"
+                >
+                  <Archive className="w-3.5 h-3.5 text-amber-700" />
+                  <span>Dar de baja (Conservar años)</span>
+                </button>
+              ) : (
+                <div />
+              )}
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAccountToDelete(null)}
+                  className="px-4 py-2 text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-zinc-100 hover:bg-zinc-200/80 rounded-xl transition-colors cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onDeleteAccount) {
+                      onDeleteAccount(accountToDelete.id, accountToDelete.accountName);
+                    }
+                    setAccountToDelete(null);
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-95 rounded-xl transition-all shadow-xs cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Sí, eliminar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal para Dar de Baja / Archivar Banco o Depósito conservando años cerrados */}
+      {archiveModalTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150"
+          onClick={() => setArchiveModalTarget(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border-2 border-amber-300 animate-in zoom-in-95 duration-200 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center shrink-0">
+                  <Archive className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-base font-black text-zinc-950">{archiveModalTarget.title}</h4>
+                  <p className="text-xs font-semibold text-zinc-500">{archiveModalTarget.subtitle}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setArchiveModalTarget(null)}
+                className="p-1.5 text-zinc-400 hover:text-zinc-700 rounded-lg hover:bg-zinc-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-emerald-50/90 border border-emerald-200 text-xs text-emerald-950 space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-[#0E6A3B] shrink-0" />
+                <span>Historial cerrado 100% protegido</span>
+              </div>
+              <p className="text-[11px] text-emerald-900 leading-relaxed">
+                Todos los saldos, movimientos e intereses anteriores a <strong>{formatMonthName(archiveFromMonth)}</strong> seguirán apareciendo exactamente igual en tus meses y años cerrados. A partir de <strong>{formatMonthName(archiveFromMonth)}</strong> dejará de mostrarse en saldos y cierres, y podrás reactivarlo cuando quieras desde <strong>Vencidos y Cancelados</strong>.
+              </p>
+            </div>
+
+            {archiveModalTarget.accounts.length > 1 && (
+              <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 space-y-1.5">
+                <span className="text-[11px] font-bold text-zinc-700 block">
+                  Productos incluidos en la baja ({archiveModalTarget.accounts.length}):
+                </span>
+                <ul className="space-y-1 text-[11px] text-zinc-600">
+                  {archiveModalTarget.accounts.map((acc) => (
+                    <li key={acc.id} className="flex items-center justify-between">
+                      <span className="font-medium text-zinc-800">• {acc.accountName}</span>
+                      <span className="font-bold font-feature-settings-tnum text-zinc-900">{formatCurrency(acc.balance)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Selección del mes de corte */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-zinc-800">
+                ¿A partir de qué mes deja de utilizarse? *
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setArchiveFromMonth(nextJanuaryStr)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                    archiveFromMonth === nextJanuaryStr
+                      ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
+                      : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
+                  }`}
+                >
+                  Desde Enero {baseYearNum + 1} (Nuevo Año)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setArchiveFromMonth(nextMonthStr)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                    archiveFromMonth === nextMonthStr
+                      ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
+                      : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
+                  }`}
+                >
+                  Desde {formatMonthName(nextMonthStr)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setArchiveFromMonth(baseMonthStr)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                    archiveFromMonth === baseMonthStr
+                      ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
+                      : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
+                  }`}
+                >
+                  Desde {formatMonthName(baseMonthStr)}
+                </button>
+              </div>
+              <input
+                type="month"
+                min="2025-01"
+                max="2035-12"
+                value={archiveFromMonth}
+                onChange={(e) => setArchiveFromMonth(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-bold rounded-xl bg-zinc-50 border border-zinc-200 focus:bg-white text-zinc-900"
+              />
+            </div>
+
+            {/* Motivo */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-zinc-800">
+                Motivo (se mostrará en Vencidos y Cancelados)
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {['Depósito vencido', 'Banco cancelado', 'Cuenta cerrada', 'Capital liquidado'].map((reasonChip) => (
+                  <button
+                    key={reasonChip}
+                    type="button"
+                    onClick={() => setArchiveReason(reasonChip)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      archiveReason === reasonChip
+                        ? 'bg-amber-600 text-white border-amber-700'
+                        : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+                    }`}
+                  >
+                    {reasonChip}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={archiveReason}
+                onChange={(e) => setArchiveReason(e.target.value)}
+                placeholder="Ej: Depósito vencido en octubre, Banco cancelado..."
+                className="w-full px-3 py-2 text-xs rounded-xl bg-zinc-50 border border-zinc-200 focus:bg-white text-zinc-900 font-medium"
+              />
+            </div>
 
             <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-100">
               <button
                 type="button"
-                onClick={() => setAccountToDelete(null)}
-                className="px-4 py-2 text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-zinc-100 hover:bg-zinc-200/80 rounded-xl transition-colors cursor-pointer"
+                onClick={() => setArchiveModalTarget(null)}
+                className="px-4 py-2 text-xs font-semibold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-xl cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  if (onDeleteAccount) {
-                    onDeleteAccount(accountToDelete.id, accountToDelete.accountName);
+                  if (!archiveFromMonth) return;
+                  if (onArchiveAccounts) {
+                    onArchiveAccounts(
+                      archiveModalTarget.accounts.map((a) => a.id),
+                      archiveFromMonth,
+                      archiveReason
+                    );
                   }
-                  setAccountToDelete(null);
+                  setArchiveModalTarget(null);
+                  setShowArchivedPanel(true);
                 }}
-                className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-95 rounded-xl transition-all shadow-xs cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 rounded-xl shadow-xs cursor-pointer active:scale-95"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                Sí, eliminar cuenta
+                <Archive className="w-3.5 h-3.5" />
+                <span>Confirmar Baja</span>
               </button>
             </div>
           </div>

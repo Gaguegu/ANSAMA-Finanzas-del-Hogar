@@ -464,6 +464,39 @@ export function isMonthLocked(monthKey: string, closures?: MonthClosure[]): bool
 }
 
 /**
+ * Determina si una cuenta bancaria o depósito está vigente/activa en un mes concreto (YYYY-MM).
+ * Si fue dada de baja/archivada desde un mes determinado (archivedFromMonth), seguirá apareciendo
+ * en todos los meses anteriores a esa fecha y desaparecerá desde ese mes en adelante.
+ */
+export function isAccountActiveInMonth(account: BankAccount, monthStr: string): boolean {
+  if (!account.isArchived) return true;
+  if (account.archivedFromMonth && account.archivedFromMonth.length >= 7) {
+    return monthStr < account.archivedFromMonth;
+  }
+  if (account.archivedAt && account.archivedAt.length >= 7) {
+    return monthStr < account.archivedAt.substring(0, 7);
+  }
+  return false;
+}
+
+/**
+ * Determina si una cuenta bancaria o depósito estuvo vigente en algún momento del año indicado.
+ * Si se archivó a partir de '2027-01', seguirá apareciendo completa en el Cierre Anual de 2026 y anteriores,
+ * y dejará de aparecer a partir del ejercicio 2027.
+ */
+export function isAccountActiveInYear(account: BankAccount, year: number): boolean {
+  if (!account.isArchived) return true;
+  const yearStart = `${year}-01`;
+  if (account.archivedFromMonth && account.archivedFromMonth.length >= 7) {
+    return yearStart < account.archivedFromMonth;
+  }
+  if (account.archivedAt && account.archivedAt.length >= 7) {
+    return yearStart < account.archivedAt.substring(0, 7);
+  }
+  return false;
+}
+
+/**
  * Obtiene el último mes (YYYY-MM) que está oficialmente blindado o cerrado contablemente.
  * Prioriza los cierres guardados en monthlyClosures (isLocked || isClosed), y como base
  * garantizada incluye los meses auditados del ejercicio histórico (hasta 2026-09).

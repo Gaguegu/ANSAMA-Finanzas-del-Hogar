@@ -1,13 +1,14 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, Landmark, Trash2, AlertTriangle, CheckCircle2, Calendar, Clock, RotateCcw, RefreshCw, Lock } from 'lucide-react';
+import { X, Landmark, Trash2, AlertTriangle, CheckCircle2, Calendar, Clock, RotateCcw, RefreshCw, Lock, Archive } from 'lucide-react';
 import { BankAccount, BankId, AccountType, Transaction, MonthClosure } from '../types';
-import { parseCurrencyInput, formatCurrency, formatDate, recalculateAccountBalanceFromTransactions, isMonthLocked } from '../utils/storage';
+import { parseCurrencyInput, formatCurrency, formatDate, formatMonthName, recalculateAccountBalanceFromTransactions, isMonthLocked } from '../utils/storage';
 
 interface AccountModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSaveAccount: (account: BankAccount) => void;
   onDeleteAccount?: (id: string) => void;
+  onReactivateAccount?: (id: string) => void;
   accountToEdit?: BankAccount | null;
   initialType?: AccountType;
   transactions?: Transaction[];
@@ -20,6 +21,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onClose,
   onSaveAccount,
   onDeleteAccount,
+  onReactivateAccount,
   accountToEdit,
   initialType,
   transactions,
@@ -217,7 +219,15 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           : type === 'deposit' 
             ? '#f0f9ff' 
             : '#f0fdf4',
-      borderColor: color
+      borderColor: color,
+      ...(accountToEdit?.isArchived
+        ? {
+            isArchived: accountToEdit.isArchived,
+            archivedAt: accountToEdit.archivedAt,
+            archivedFromMonth: accountToEdit.archivedFromMonth,
+            archiveReason: accountToEdit.archiveReason
+          }
+        : {})
     };
 
     onSaveAccount(account);
@@ -269,6 +279,32 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           {error && (
             <div className="p-3 text-xs rounded-xl bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
               {error}
+            </div>
+          )}
+
+          {accountToEdit?.isArchived && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <Archive className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-black block">
+                    Producto dado de baja ({accountToEdit.archiveReason || 'Vencido / Cancelado'})
+                  </span>
+                  <p className="text-[11px] text-amber-800 leading-snug mt-0.5">
+                    Oculto desde {formatMonthName(accountToEdit.archivedFromMonth || '')}. Los meses y años anteriores conservan todo su historial.
+                  </p>
+                </div>
+              </div>
+              {onReactivateAccount && (
+                <button
+                  type="button"
+                  onClick={() => onReactivateAccount(accountToEdit.id)}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] rounded-lg shadow-2xs cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Reanudar
+                </button>
+              )}
             </div>
           )}
 

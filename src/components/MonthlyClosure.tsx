@@ -25,7 +25,7 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { AppState, BankAccount, Transaction, MonthClosure } from '../types';
-import { formatCurrency, formatDate, parseCurrencyInput, isCapitalTransfer, getAvailableMonths, getLatestLockedMonth } from '../utils/storage';
+import { formatCurrency, formatDate, parseCurrencyInput, isCapitalTransfer, getAvailableMonths, getLatestLockedMonth, isAccountActiveInMonth } from '../utils/storage';
 import { getBenchmarkForYear } from '../data/excel2025Benchmark';
 
 interface MonthlyClosureProps {
@@ -306,10 +306,15 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
 
   const savingsRate = monthIncome > 0 ? Math.round((monthNet / monthIncome) * 100) : 0;
 
+  // Cuentas vigentes en el mes seleccionado (excluye depósitos/bancos dados de baja desde ese mes o antes)
+  const activeAccountsInMonth = useMemo(() => {
+    return appState.accounts.filter((a) => isAccountActiveInMonth(a, selectedMonth));
+  }, [appState.accounts, selectedMonth]);
+
   // Breakdown dinámico por entidad bancaria real para este mes
   const bankBreakdowns = useMemo(() => {
     // 1. Cuentas bancarias ordinarias (corrientes, ahorro, crédito) agrupadas por su banco real
-    const bankingAccounts = appState.accounts.filter(a => a.type !== 'investment' && a.type !== 'deposit');
+    const bankingAccounts = activeAccountsInMonth.filter(a => a.type !== 'investment' && a.type !== 'deposit');
     const bankGroupsMap = new Map<string, {
       id: string;
       name: string;
@@ -338,7 +343,7 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
     }> = Array.from(bankGroupsMap.values());
 
     // 2. Cuentas de Valores / Inversión
-    const investmentAccs = appState.accounts.filter(a => a.type === 'investment');
+    const investmentAccs = activeAccountsInMonth.filter(a => a.type === 'investment');
     if (investmentAccs.length > 0) {
       groups.push({
         id: 'investment',
@@ -349,7 +354,7 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
     }
 
     // 3. Depósitos a Plazo Fijo
-    const depositAccs = appState.accounts.filter(a => a.type === 'deposit');
+    const depositAccs = activeAccountsInMonth.filter(a => a.type === 'deposit');
     if (depositAccs.length > 0) {
       groups.push({
         id: 'deposit',
@@ -397,11 +402,11 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
         accountsDetailed
       };
     }).filter((b) => b.accountsCount > 0);
-  }, [appState.accounts, monthTransactions, currentClosure, lastDayOfMonthStr, appState.transactions]);
+  }, [activeAccountsInMonth, monthTransactions, currentClosure, lastDayOfMonthStr, appState.transactions]);
 
   // Lista plana de todas las cuentas con su desglose mensual para cotejar con extractos
   const allAccountsDetailed = useMemo(() => {
-    return appState.accounts.map((a) => {
+    return activeAccountsInMonth.map((a) => {
       const aTxs = monthTransactions.filter((tx) => tx.accountId === a.id);
       const aIncome = aTxs.filter((tx) => tx.type === 'income').reduce((sum, tx) => sum + tx.amount, 0);
       const aExpense = aTxs.filter((tx) => tx.type === 'expense').reduce((sum, tx) => sum + tx.amount, 0);
@@ -428,7 +433,7 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
       if (pA !== pB) return pA - pB;
       return (a.account.bankName || '').localeCompare(b.account.bankName || '');
     });
-  }, [appState.accounts, monthTransactions, currentClosure, lastDayOfMonthStr, appState.transactions]);
+  }, [activeAccountsInMonth, monthTransactions, currentClosure, lastDayOfMonthStr, appState.transactions]);
 
   const toggleEntityExpand = (id: string) => {
     setExpandedEntities((prev) => {
@@ -449,8 +454,8 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
 
   // Total patrimonio a fin de ese mes
   const totalBalanceMonth = useMemo(() => {
-    return appState.accounts.reduce((sum, a) => sum + getAccountBalanceForMonth(a), 0);
-  }, [appState.accounts, currentClosure, lastDayOfMonthStr, appState.transactions]);
+    return activeAccountsInMonth.reduce((sum, a) => sum + getAccountBalanceForMonth(a), 0);
+  }, [activeAccountsInMonth, currentClosure, lastDayOfMonthStr, appState.transactions]);
 
   // Toggle close / open status (guarda foto fija de los saldos de cuentas de valores y bancos de ese mes)
   const handleToggleClose = () => {
@@ -461,7 +466,7 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
     }
     const isClosing = !currentClosure.isClosed;
     const audited: Record<string, number> = isClosing
-      ? appState.accounts.reduce((acc, a) => ({ ...acc, [a.id]: getAccountBalanceForMonth(a) }), {})
+      ? activeAccountsInMonth.reduce((acc, a) => ({ ...acc, [a.id]: getAccountBalanceForMonth(a) }), {})
       : (currentClosure.auditedBalances || {});
 
     const updated: MonthClosure = {
@@ -488,7 +493,7 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
       isLocked: nextLocked,
       closedAt: currentClosure.closedAt || new Date().toISOString(),
       notes: notesText || currentClosure.notes || `🔒 Cierre oficial (${capitalizedMonth} ${year})`,
-      auditedBalances: currentClosure.auditedBalances || appState.accounts.reduce((acc, a) => ({ ...acc, [a.id]: getAccountBalanceForMonth(a) }), {}),
+      auditedBalances: currentClosure.auditedBalances || activeAccountsInMonth.reduce((acc, a) => ({ ...acc, [a.id]: getAccountBalanceForMonth(a) }), {}),
       auditedIncome: currentClosure.auditedIncome ?? monthIncome,
       auditedExpense: currentClosure.auditedExpense ?? monthExpense,
       auditedNet: currentClosure.auditedNet ?? (monthIncome - monthExpense),
@@ -500,7 +505,7 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
   // Abrir modal de edición de saldos de cierre (para valores o bancos)
   const handleOpenEditBalances = () => {
     const initialValues: Record<string, string> = {};
-    appState.accounts.forEach((a) => {
+    activeAccountsInMonth.forEach((a) => {
       const bal = getAccountBalanceForMonth(a);
       initialValues[a.id] = (Math.round(bal * 100) / 100).toFixed(2);
     });
@@ -511,7 +516,7 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
   // Guardar saldos de cierre personalizados
   const handleSaveCustomBalances = () => {
     const parsedAudited: Record<string, number> = {};
-    appState.accounts.forEach((a) => {
+    activeAccountsInMonth.forEach((a) => {
       const valStr = tempBalances[a.id];
       const parsed = parseCurrencyInput(valStr || '0');
       parsedAudited[a.id] = isNaN(parsed) ? getAccountBalanceForMonth(a) : parsed;
@@ -1420,7 +1425,7 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
               </div>
 
               <div className="space-y-3">
-                {appState.accounts.map((acc) => (
+                {activeAccountsInMonth.map((acc) => (
                   <div 
                     key={acc.id} 
                     className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
