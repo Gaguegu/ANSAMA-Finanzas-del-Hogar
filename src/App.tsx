@@ -20,7 +20,8 @@ import {
   isMonthLocked,
   getLatestLockedMonth,
   isAccountActiveInMonth,
-  hasAccountArchiveHistory
+  hasAccountArchiveHistory,
+  getAccountArchivePeriods
 } from './utils/storage';
 import { detectYieldFromTransaction, createAutoYieldRecord } from './utils/yieldDetection';
 import { reconcileAndCategorizeAll, normalizeConceptForMatching, areTransactionsSimilar } from './utils/reconciliation';
@@ -861,19 +862,60 @@ export default function App() {
   };
 
   // Reanudar / reactivar cuentas, depósitos o un banco entero previamente vencido o cancelado
-  const handleReactivateAccounts = (accountIds: string[]) => {
+  // Si se pasa reactivateFromMonth (YYYY-MM), cierra la baja justo en el mes anterior para reactivarla solo de ahí en adelante.
+  const handleReactivateAccounts = (accountIds: string[], reactivateFromMonth?: string) => {
     if (accountIds.length === 0) return;
     const idSet = new Set(accountIds);
 
+    const getPrevMonth = (ym: string) => {
+      const [y, m] = ym.split('-').map(Number);
+      if (m === 1) return `${y - 1}-12`;
+      return `${y}-${String(m - 1).padStart(2, '0')}`;
+    };
+
     const updatedAccounts = appState.accounts.map((acc) => {
       if (!idSet.has(acc.id)) return acc;
+
+      if (!reactivateFromMonth || reactivateFromMonth.length < 7) {
+        return {
+          ...acc,
+          isArchived: false,
+          archivedAt: undefined,
+          archivedFromMonth: undefined,
+          archiveReason: undefined,
+          archivePeriods: []
+        };
+      }
+
+      const prevMonth = getPrevMonth(reactivateFromMonth);
+      const existingPeriods = getAccountArchivePeriods(acc);
+      const nextPeriods = existingPeriods
+        .filter((p) => p.fromMonth < reactivateFromMonth)
+        .map((p) => {
+          if (!p.toMonth || p.toMonth >= reactivateFromMonth) {
+            return { ...p, toMonth: prevMonth };
+          }
+          return p;
+        });
+
+      if (nextPeriods.length === 0) {
+        return {
+          ...acc,
+          isArchived: false,
+          archivedAt: undefined,
+          archivedFromMonth: undefined,
+          archiveReason: undefined,
+          archivePeriods: []
+        };
+      }
+
+      const lastPeriod = nextPeriods[nextPeriods.length - 1];
       return {
         ...acc,
-        isArchived: false,
-        archivedAt: undefined,
-        archivedFromMonth: undefined,
-        archiveReason: undefined,
-        archivePeriods: []
+        isArchived: true,
+        archivedFromMonth: lastPeriod.fromMonth,
+        archiveReason: lastPeriod.reason || acc.archiveReason || 'Vencimiento / Cancelación',
+        archivePeriods: nextPeriods
       };
     });
 
@@ -890,7 +932,12 @@ export default function App() {
       ? `"${affected[0].accountName}" (${affected[0].bankName})`
       : `${affected.length} cuentas/depósitos`;
 
-    triggerNotification(`${label} reactivado correctamente y visible de nuevo en tus saldos activos.`, 'success');
+    triggerNotification(
+      reactivateFromMonth
+        ? `${label} reactivado a partir de ${formatMonthName(reactivateFromMonth)}. Los meses anteriores mantienen su historial tal como estaba.`
+        : `${label} reactivado por completo y visible en todos los meses.`,
+      'success'
+    );
   };
 
   // Simulate bank synchronization

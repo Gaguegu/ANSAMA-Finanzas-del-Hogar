@@ -45,7 +45,7 @@ interface BankAccountsListProps {
   onDeleteBank?: (bankId: string, bankName: string, accountIds: string[]) => void;
   onArchiveAccounts?: (accountIds: string[], archivedFromMonth: string, archiveReason?: string, archivedToMonth?: string) => void;
   onSaveArchivePeriods?: (accountId: string, periods: ArchivePeriod[]) => void;
-  onReactivateAccounts?: (accountIds: string[]) => void;
+  onReactivateAccounts?: (accountIds: string[], reactivateFromMonth?: string) => void;
   onOpenImportModal?: (targetAccountId?: string) => void;
   isSyncing: boolean;
   selectedMonth?: string;
@@ -104,6 +104,15 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
   const [editingPeriods, setEditingPeriods] = useState<ArchivePeriod[]>([]);
   const [archiveConfirmChecked, setArchiveConfirmChecked] = useState<boolean>(false);
   const [confirmDeleteBankStep, setConfirmDeleteBankStep] = useState<boolean>(false);
+
+  // Modal para reactivar una cuenta/depósito (a partir de ahora / mes concreto o quitando todas las bajas)
+  const [reactivateModalTarget, setReactivateModalTarget] = useState<{
+    title: string;
+    subtitle: string;
+    accounts: BankAccount[];
+  } | null>(null);
+  const [reactivateMode, setReactivateMode] = useState<'from_month' | 'all'>('from_month');
+  const [reactivateFromMonthState, setReactivateFromMonthState] = useState<string>(() => new Date().toISOString().substring(0, 7));
 
   // Cuentas cuyo aviso de movimientos posteriores ha sido descartado por el usuario
   const [dismissedWarnings, setDismissedWarnings] = useState<Set<string>>(() => {
@@ -240,6 +249,19 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
       mode: 'bank',
       title: `¿Seguro que quieres dar de baja las cuentas de ${group.bankName}?`,
       subtitle: `${targetAccs.length} ${targetAccs.length === 1 ? 'cuenta asociada' : 'cuentas asociadas'}`,
+      accounts: targetAccs
+    });
+  };
+
+  const openReactivateModal = (targetAccs: BankAccount[], title: string, subtitle: string) => {
+    const hasOpenArchive = targetAccs.some((acc) =>
+      getAccountArchivePeriods(acc).some((p) => !p.toMonth)
+    );
+    setReactivateMode(hasOpenArchive ? 'from_month' : 'all');
+    setReactivateFromMonthState(currentMonthPrefix);
+    setReactivateModalTarget({
+      title,
+      subtitle,
       accounts: targetAccs
     });
   };
@@ -501,12 +523,18 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
               );
             })()}
 
-            {onReactivateAccounts && account.isArchived && (
+            {onReactivateAccounts && getAccountArchivePeriods(account).some((p) => !p.toMonth) && (
               <button
                 type="button"
-                onClick={() => onReactivateAccounts([account.id])}
+                onClick={() =>
+                  openReactivateModal(
+                    [account],
+                    `Reactivar ${account.type === 'deposit' ? 'depósito' : 'cuenta'}`,
+                    `${account.accountName} (${account.bankName})`
+                  )
+                }
                 className="inline-flex items-center gap-1 text-[11px] font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] px-2 py-1 rounded-lg transition-all cursor-pointer"
-                title="Quitar todas las bajas y reactivar completamente"
+                title="Volver a activar a partir de este mes u otro mes sin tocar los meses anteriores"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>Reanudar</span>
@@ -860,7 +888,13 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                     {onReactivateAccounts && group.accounts.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => onReactivateAccounts(group.accounts.map((a) => a.id))}
+                        onClick={() =>
+                          openReactivateModal(
+                            group.accounts,
+                            `Reactivar ${group.bankName}`,
+                            `${group.accounts.length} productos de ${group.bankName}`
+                          )
+                        }
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] rounded-lg shadow-2xs transition-colors cursor-pointer self-start sm:self-auto"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
@@ -923,17 +957,26 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
                               <span>Cambiar / Añadir bajas</span>
                             </button>
                           )}
-                          {onReactivateAccounts && (
-                            <button
-                              type="button"
-                              onClick={() => onReactivateAccounts([acc.id])}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] rounded-xl shadow-2xs transition-all cursor-pointer active:scale-95"
-                              title="Volver a activar este depósito, cuenta o banco para los meses y años actuales"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Reanudar / Activar</span>
-                            </button>
-                          )}
+                          {onReactivateAccounts && (() => {
+                            const hasOpenPeriod = getAccountArchivePeriods(acc).some((p) => !p.toMonth);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openReactivateModal(
+                                    [acc],
+                                    `Reactivar ${acc.type === 'deposit' ? 'depósito' : 'cuenta'}`,
+                                    `${acc.accountName} (${acc.bankName})`
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] rounded-xl shadow-2xs transition-all cursor-pointer active:scale-95"
+                                title={hasOpenPeriod ? 'Activar a partir de este mes u otro mes, o quitar la baja por completo' : 'Quitar los periodos de baja anteriores o ajustar fecha'}
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>{hasOpenPeriod ? 'Reanudar / Activar' : 'Quitar bajas'}</span>
+                              </button>
+                            );
+                          })()}
                           {onDeleteAccount && (
                             <button
                               type="button"
@@ -1807,6 +1850,185 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal para Reactivar / Reanudar Cuenta o Banco (a partir de ahora o por completo) */}
+      {reactivateModalTarget && onReactivateAccounts && (() => {
+        const prevMonthOfTarget = (() => {
+          if (!reactivateFromMonthState || reactivateFromMonthState.length < 7) return '';
+          const [ry, rm] = reactivateFromMonthState.split('-').map(Number);
+          return rm === 1 ? `${ry - 1}-12` : `${ry}-${String(rm - 1).padStart(2, '0')}`;
+        })();
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 max-w-lg w-full p-5 sm:p-6 space-y-4 animate-in zoom-in-95 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-[#0E6A3B] flex items-center justify-center shrink-0">
+                    <RotateCcw className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-black text-zinc-950">{reactivateModalTarget.title}</h3>
+                    <p className="text-xs font-semibold text-zinc-600">{reactivateModalTarget.subtitle}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReactivateModalTarget(null)}
+                  className="p-1 text-zinc-400 hover:text-zinc-700 rounded-lg cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {/* Opción 1: Activar a partir de un mes concreto */}
+                <div
+                  onClick={() => setReactivateMode('from_month')}
+                  className={`rounded-xl border p-3.5 transition-all cursor-pointer space-y-2.5 ${
+                    reactivateMode === 'from_month'
+                      ? 'border-[#0E6A3B] bg-emerald-50/40 ring-1 ring-[#0E6A3B]/30'
+                      : 'border-zinc-200 bg-zinc-50/70 hover:border-zinc-300'
+                  }`}
+                >
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="reactivateMode"
+                      checked={reactivateMode === 'from_month'}
+                      onChange={() => setReactivateMode('from_month')}
+                      className="mt-0.5 w-4 h-4 text-[#0E6A3B] focus:ring-[#0E6A3B] cursor-pointer"
+                    />
+                    <div className="space-y-0.5">
+                      <span className="text-xs font-black text-zinc-950 block">
+                        Activar a partir de un mes concreto (Recomendado)
+                      </span>
+                      <span className="text-[11px] text-zinc-600 leading-snug block">
+                        Mantiene la baja intacta en los meses anteriores cerrados/blindados y vuelve a activar la cuenta desde el mes elegido en adelante.
+                      </span>
+                    </div>
+                  </label>
+
+                  {reactivateMode === 'from_month' && (
+                    <div className="pl-6 space-y-2 pt-1" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setReactivateFromMonthState(currentMonthPrefix)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                            reactivateFromMonthState === currentMonthPrefix
+                              ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
+                              : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-100'
+                          }`}
+                        >
+                          Este mes ({formatMonthName(currentMonthPrefix)})
+                        </button>
+                        {selectedMonth && selectedMonth !== currentMonthPrefix && (
+                          <button
+                            type="button"
+                            onClick={() => setReactivateFromMonthState(nextMonthStr)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                              reactivateFromMonthState === nextMonthStr
+                                ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
+                                : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-100'
+                            }`}
+                          >
+                            Desde {formatMonthName(nextMonthStr)}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setReactivateFromMonthState(nextJanuaryStr)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                            reactivateFromMonthState === nextJanuaryStr
+                              ? 'bg-[#0E6A3B] text-white border-[#0E6A3B]'
+                              : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-100'
+                          }`}
+                        >
+                          Enero {baseYearNum + 1}
+                        </button>
+                      </div>
+
+                      <input
+                        type="month"
+                        min="2025-01"
+                        max="2035-12"
+                        value={reactivateFromMonthState}
+                        onChange={(e) => setReactivateFromMonthState(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-bold rounded-xl bg-white border border-zinc-300 text-zinc-900"
+                      />
+
+                      {prevMonthOfTarget && (
+                        <p className="text-[11px] font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                          La baja anterior se cerrará en <strong>{formatMonthName(prevMonthOfTarget)}</strong> (para los meses que ya estaban de baja) y volverá a mostrarse activa desde <strong>{formatMonthName(reactivateFromMonthState)}</strong> en adelante.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Opción 2: Quitar todas las bajas */}
+                <div
+                  onClick={() => setReactivateMode('all')}
+                  className={`rounded-xl border p-3.5 transition-all cursor-pointer ${
+                    reactivateMode === 'all'
+                      ? 'border-amber-500 bg-amber-50/40 ring-1 ring-amber-400/30'
+                      : 'border-zinc-200 bg-zinc-50/70 hover:border-zinc-300'
+                  }`}
+                >
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="reactivateMode"
+                      checked={reactivateMode === 'all'}
+                      onChange={() => setReactivateMode('all')}
+                      className="mt-0.5 w-4 h-4 text-amber-700 focus:ring-amber-600 cursor-pointer"
+                    />
+                    <div className="space-y-0.5">
+                      <span className="text-xs font-black text-zinc-950 block">
+                        Quitar todas las bajas por completo
+                      </span>
+                      <span className="text-[11px] text-zinc-600 leading-snug block">
+                        Borra todos los periodos de baja guardados y hace visible la cuenta en todos los meses y años (útil si te equivocaste al darla de baja).
+                      </span>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-100">
+                <button
+                  type="button"
+                  onClick={() => setReactivateModalTarget(null)}
+                  className="px-4 py-2 text-xs font-semibold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-xl cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={reactivateMode === 'from_month' && !reactivateFromMonthState}
+                  onClick={() => {
+                    const ids = reactivateModalTarget.accounts.map((a) => a.id);
+                    if (reactivateMode === 'from_month' && reactivateFromMonthState) {
+                      onReactivateAccounts(ids, reactivateFromMonthState);
+                    } else {
+                      onReactivateAccounts(ids);
+                    }
+                    setReactivateModalTarget(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] rounded-xl shadow-xs transition-all cursor-pointer active:scale-95"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>
+                    {reactivateMode === 'from_month'
+                      ? `Activar desde ${formatMonthName(reactivateFromMonthState)}`
+                      : 'Quitar Todas las Bajas'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal de Sincronización y Ajuste de Saldo */}
       <SyncAccountBalanceModal
