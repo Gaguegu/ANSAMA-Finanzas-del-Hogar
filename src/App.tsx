@@ -42,7 +42,7 @@ import { MobileNav } from './components/MobileNav';
 import { LockScreen } from './components/LockScreen';
 import { AutoUpdateNotification } from './components/AutoUpdateNotification';
 import { PatrimonioPeriodSelector } from './components/PatrimonioPeriodSelector';
-import { Sparkles, CheckCircle2, RefreshCw, Info, AlertCircle } from 'lucide-react';
+import { Sparkles, CheckCircle2, RefreshCw, Info, AlertCircle, ChevronLeft, ChevronRight, Lock } from 'lucide-react';
 import { usePWA } from './utils/usePWA';
 
 export default function App() {
@@ -74,6 +74,29 @@ export default function App() {
     const latestLocked = getLatestLockedMonth(appState.monthlyClosures);
     setPatrimonioMonth(latestLocked);
   }, [appState.monthlyClosures]);
+
+  // Detectar si el selector superior de Patrimonio/Bancos salió de la pantalla al hacer scroll
+  const [isPeriodSelectorHidden, setIsPeriodSelectorHidden] = useState<boolean>(false);
+  useEffect(() => {
+    if (activeTab !== 'dashboard' && activeTab !== 'accounts') {
+      setIsPeriodSelectorHidden(false);
+      return;
+    }
+    const target = document.getElementById('patrimonio-period-selector');
+    if (!target) {
+      setIsPeriodSelectorHidden(false);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setIsPeriodSelectorHidden(!entry.isIntersecting);
+      },
+      { threshold: 0, rootMargin: '-115px 0px 0px 0px' }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [activeTab]);
+
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState<boolean>(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
@@ -1208,6 +1231,16 @@ export default function App() {
           setSessionPassword('');
           triggerNotification('Aplicación bloqueada. Se requiere contraseña.');
         }}
+        periodBar={{
+          selectedMonth: patrimonioMonth,
+          onSelectMonth: setPatrimonioMonth,
+          availableMonths,
+          closures: appState.monthlyClosures || [],
+          isCurrentMonth: isCurrentPatrimonioMonth,
+          onResetToCurrentMonth: () => setPatrimonioMonth(latestLockedMonth),
+          onToggleLockMonth: handleToggleLockMonth,
+          visible: (activeTab === 'dashboard' || activeTab === 'accounts') && isPeriodSelectorHidden
+        }}
       />
 
       {/* Main App Content Area */}
@@ -1242,6 +1275,8 @@ export default function App() {
                   archivedAccounts={archivedAccounts}
                   transactions={appState.transactions}
                   selectedMonth={patrimonioMonth}
+                  onSelectMonth={setPatrimonioMonth}
+                  availableMonths={availableMonths}
                   monthlyClosures={appState.monthlyClosures}
                   onSyncBank={handleQuickSyncBank}
                   onOpenNewAccountModal={handleOpenNewAccountModal}
@@ -1294,6 +1329,8 @@ export default function App() {
               archivedAccounts={archivedAccounts}
               transactions={appState.transactions}
               selectedMonth={patrimonioMonth}
+              onSelectMonth={setPatrimonioMonth}
+              availableMonths={availableMonths}
               monthlyClosures={appState.monthlyClosures}
               onSyncBank={handleQuickSyncBank}
               onOpenNewAccountModal={handleOpenNewAccountModal}
@@ -1415,6 +1452,73 @@ export default function App() {
         )}
 
       </main>
+
+      {/* Barra flotante compacta en móvil al bajar por Patrimonio/Bancos */}
+      {(activeTab === 'dashboard' || activeTab === 'accounts') && isPeriodSelectorHidden && (
+        <div className="md:hidden fixed bottom-[62px] left-3 right-3 z-30 bg-white/95 backdrop-blur-md border-2 border-emerald-600/45 rounded-xl px-2 py-1.5 shadow-lg flex items-center justify-between gap-1.5 print:hidden">
+          <button
+            type="button"
+            onClick={() => {
+              const [y, m] = patrimonioMonth.split('-').map(Number);
+              let pm = m - 1;
+              let py = y;
+              if (pm < 1) { pm = 12; py -= 1; }
+              if (py >= 2025) setPatrimonioMonth(`${py}-${String(pm).padStart(2, '0')}`);
+            }}
+            disabled={patrimonioMonth <= '2025-01'}
+            className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${
+              patrimonioMonth <= '2025-01' ? 'border-zinc-200 text-zinc-300' : 'border-zinc-300 text-zinc-700 bg-zinc-50'
+            }`}
+            aria-label="Mes anterior"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+
+          <select
+            value={patrimonioMonth}
+            onChange={(e) => setPatrimonioMonth(e.target.value)}
+            className="flex-1 min-w-0 h-7 px-2 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-950 font-black text-xs text-center truncate"
+          >
+            {availableMonths.map((m) => {
+              const mc = (appState.monthlyClosures || []).find((c) => c.month === m);
+              const prefix = mc?.isLocked || mc?.isClosed ? '🔒 ' : '🔓 ';
+              return (
+                <option key={m} value={m}>
+                  {prefix}{formatMonthName(m)}
+                </option>
+              );
+            })}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => handleToggleLockMonth(patrimonioMonth)}
+            className="w-7 h-7 rounded-lg border border-emerald-300 bg-emerald-50 text-[#0E6A3B] flex items-center justify-center shrink-0"
+            title="Estado del mes"
+          >
+            <Lock className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const [y, m] = patrimonioMonth.split('-').map(Number);
+              let nm = m + 1;
+              let ny = y;
+              if (nm > 12) { nm = 1; ny += 1; }
+              const nextStr = `${ny}-${String(nm).padStart(2, '0')}`;
+              if (nextStr <= latestAvailableMonth) setPatrimonioMonth(nextStr);
+            }}
+            disabled={patrimonioMonth >= latestAvailableMonth}
+            className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${
+              patrimonioMonth >= latestAvailableMonth ? 'border-zinc-200 text-zinc-300' : 'border-zinc-300 text-zinc-700 bg-zinc-50'
+            }`}
+            aria-label="Mes siguiente"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Mobile Bottom Navigation Bar */}
       <MobileNav

@@ -14,9 +14,14 @@ import {
   BarChart3,
   Coins,
   Lock,
-  FileSpreadsheet
+  Unlock,
+  FileSpreadsheet,
+  ChevronLeft,
+  ChevronRight,
+  ArrowUp
 } from 'lucide-react';
-import { formatRelativeTime } from '../utils/storage';
+import { MonthClosure } from '../types';
+import { formatMonthName, getLatestLockedMonth } from '../utils/storage';
 import { APP_VERSION } from '../version';
 
 interface HeaderProps {
@@ -40,6 +45,16 @@ interface HeaderProps {
   onResumeAutoUpdate?: () => void;
   hasPassword?: boolean;
   onLockApp?: () => void;
+  periodBar?: {
+    selectedMonth: string;
+    onSelectMonth: (month: string) => void;
+    availableMonths: string[];
+    closures: MonthClosure[];
+    isCurrentMonth: boolean;
+    onResetToCurrentMonth: () => void;
+    onToggleLockMonth: (month: string) => void;
+    visible: boolean;
+  };
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -63,7 +78,45 @@ export const Header: React.FC<HeaderProps> = ({
   onResumeAutoUpdate,
   hasPassword,
   onLockApp,
+  periodBar,
 }) => {
+  const periodPrev = () => {
+    if (!periodBar) return;
+    const [y, m] = periodBar.selectedMonth.split('-').map(Number);
+    let prevM = m - 1;
+    let prevY = y;
+    if (prevM < 1) {
+      prevM = 12;
+      prevY -= 1;
+    }
+    if (prevY < 2025) return;
+    periodBar.onSelectMonth(`${prevY}-${String(prevM).padStart(2, '0')}`);
+  };
+
+  const periodNext = () => {
+    if (!periodBar) return;
+    const maxAvail = periodBar.availableMonths[0] || getLatestLockedMonth(periodBar.closures);
+    const [y, m] = periodBar.selectedMonth.split('-').map(Number);
+    let nextM = m + 1;
+    let nextY = y;
+    if (nextM > 12) {
+      nextM = 1;
+      nextY += 1;
+    }
+    const nextStr = `${nextY}-${String(nextM).padStart(2, '0')}`;
+    if (nextStr > maxAvail) return;
+    periodBar.onSelectMonth(nextStr);
+  };
+
+  const activeClosure = periodBar
+    ? periodBar.closures.find((c) => c.month === periodBar.selectedMonth)
+    : undefined;
+  const periodIsLocked = Boolean(activeClosure?.isLocked);
+  const periodIsClosed = Boolean(activeClosure?.isClosed);
+  const periodMaxMonth = periodBar
+    ? (periodBar.availableMonths[0] || getLatestLockedMonth(periodBar.closures))
+    : '';
+
   return (
     <header id="app-header" className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-zinc-200 print:hidden">
       {/* Update notification announcement banner if update is available */}
@@ -380,6 +433,115 @@ export const Header: React.FC<HeaderProps> = ({
           </nav>
         </div>
       </div>
+
+      {/* LÍNEA 3 (Solo al hacer scroll hacia abajo en Patrimonio/Bancos): Barra fija de Mes/Año siempre visible */}
+      {periodBar && periodBar.visible && (
+        <div
+          id="sticky-period-bar"
+          className="hidden md:block border-t border-emerald-200/90 bg-emerald-50/95 backdrop-blur-sm animate-in fade-in duration-150"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-1.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-emerald-950 min-w-0">
+              <Calendar className="w-3.5 h-3.5 text-[#0E6A3B] shrink-0" />
+              <span className="font-semibold text-zinc-600 whitespace-nowrap">Consultando:</span>
+              <span className="font-black text-[#092B19] whitespace-nowrap">
+                {formatMonthName(periodBar.selectedMonth)}
+              </span>
+              <button
+                type="button"
+                onClick={() => periodBar.onToggleLockMonth(periodBar.selectedMonth)}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  periodIsLocked
+                    ? 'bg-emerald-100 text-emerald-950 border-emerald-400 hover:bg-emerald-200'
+                    : periodIsClosed
+                      ? 'bg-white text-[#0E6A3B] border-emerald-300 hover:bg-emerald-100'
+                      : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                }`}
+                title="Cambiar estado de blindaje de este mes"
+              >
+                <Lock className="w-3 h-3 shrink-0" />
+                <span>{periodIsLocked ? 'Blindado' : periodIsClosed ? 'Cerrado' : 'Abierto'}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={periodPrev}
+                disabled={periodBar.selectedMonth <= '2025-01'}
+                className={`w-7 h-7 rounded-lg border bg-white flex items-center justify-center transition-colors shrink-0 ${
+                  periodBar.selectedMonth <= '2025-01'
+                    ? 'border-zinc-200 text-zinc-300 cursor-not-allowed'
+                    : 'border-zinc-300 text-zinc-700 hover:bg-emerald-100 hover:border-emerald-400 cursor-pointer'
+                }`}
+                title="Mes anterior"
+                aria-label="Mes anterior"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <select
+                value={periodBar.selectedMonth}
+                onChange={(e) => periodBar.onSelectMonth(e.target.value)}
+                className="h-7 px-2.5 rounded-lg bg-white border border-emerald-400 text-emerald-950 font-black text-xs cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                title="Cambiar mes y año consultado"
+              >
+                {!periodBar.availableMonths.includes(periodBar.selectedMonth) && (
+                  <option value={periodBar.selectedMonth}>
+                    {formatMonthName(periodBar.selectedMonth)}
+                  </option>
+                )}
+                {periodBar.availableMonths.map((m) => {
+                  const mClosure = periodBar.closures.find((c) => c.month === m);
+                  const prefix = mClosure?.isLocked || mClosure?.isClosed ? '🔒 ' : '🔓 ';
+                  return (
+                    <option key={m} value={m}>
+                      {prefix}{formatMonthName(m)}
+                    </option>
+                  );
+                })}
+              </select>
+
+              <button
+                type="button"
+                onClick={periodNext}
+                disabled={periodBar.selectedMonth >= periodMaxMonth}
+                className={`w-7 h-7 rounded-lg border bg-white flex items-center justify-center transition-colors shrink-0 ${
+                  periodBar.selectedMonth >= periodMaxMonth
+                    ? 'border-zinc-200 text-zinc-300 cursor-not-allowed'
+                    : 'border-zinc-300 text-zinc-700 hover:bg-emerald-100 hover:border-emerald-400 cursor-pointer'
+                }`}
+                title="Mes siguiente"
+                aria-label="Mes siguiente"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+
+              {!periodBar.isCurrentMonth && (
+                <button
+                  type="button"
+                  onClick={periodBar.onResetToCurrentMonth}
+                  className="h-7 px-2.5 rounded-lg bg-[#0E6A3B] hover:bg-[#0a522d] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  title="Volver al último mes blindado"
+                >
+                  <Sparkles className="w-3 h-3 text-emerald-300" />
+                  <span>Último Blindado</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+                className="h-7 px-2 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                title="Subir al principio de la página"
+              >
+                <ArrowUp className="w-3 h-3" />
+                <span>Arriba</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

@@ -25,10 +25,12 @@ import {
   Archive,
   RotateCcw,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { BankAccount, Transaction, AccountType, MonthClosure } from '../types';
-import { formatCurrency, formatRelativeTime, formatDate, formatMonthName, recalculateAccountBalanceFromTransactions, getAccountBalanceForMonth, isMonthLocked } from '../utils/storage';
+import { formatCurrency, formatRelativeTime, formatDate, formatMonthName, recalculateAccountBalanceFromTransactions, getAccountBalanceForMonth, isMonthLocked, getLatestLockedMonth } from '../utils/storage';
 import { SyncAccountBalanceModal } from './SyncAccountBalanceModal';
 
 interface BankAccountsListProps {
@@ -46,6 +48,8 @@ interface BankAccountsListProps {
   onOpenImportModal?: (targetAccountId?: string) => void;
   isSyncing: boolean;
   selectedMonth?: string;
+  onSelectMonth?: (month: string) => void;
+  availableMonths?: string[];
   monthlyClosures?: MonthClosure[];
 }
 
@@ -64,6 +68,8 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
   onOpenImportModal,
   isSyncing,
   selectedMonth,
+  onSelectMonth,
+  availableMonths = [],
   monthlyClosures = []
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -154,6 +160,35 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
     : `${baseYearNum}-${String(baseMonthNum + 1).padStart(2, '0')}`;
 
   const currentYearJanuaryStr = `${baseYearNum}-01`;
+
+  const maxAvailableMonth = availableMonths[0] || getLatestLockedMonth(monthlyClosures);
+
+  const handlePrevPeriodMonth = () => {
+    if (!selectedMonth || !onSelectMonth) return;
+    const [y, m] = selectedMonth.split('-').map(Number);
+    let prevM = m - 1;
+    let prevY = y;
+    if (prevM < 1) {
+      prevM = 12;
+      prevY -= 1;
+    }
+    if (prevY < 2025) return;
+    onSelectMonth(`${prevY}-${String(prevM).padStart(2, '0')}`);
+  };
+
+  const handleNextPeriodMonth = () => {
+    if (!selectedMonth || !onSelectMonth) return;
+    const [y, m] = selectedMonth.split('-').map(Number);
+    let nextM = m + 1;
+    let nextY = y;
+    if (nextM > 12) {
+      nextM = 1;
+      nextY += 1;
+    }
+    const nextStr = `${nextY}-${String(nextM).padStart(2, '0')}`;
+    if (nextStr > maxAvailableMonth) return;
+    onSelectMonth(nextStr);
+  };
 
   const openArchiveAccountModal = (acc: BankAccount) => {
     setArchiveFromMonth(acc.isArchived && acc.archivedFromMonth ? acc.archivedFromMonth : nextJanuaryStr);
@@ -542,6 +577,64 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
           </div>
         </div>
 
+        {/* Selector directo de Mes y Año en cada tarjeta de cuenta con flechas atrás/adelante */}
+        {selectedMonth && onSelectMonth && (
+          <div className="mt-3 pt-2.5 border-t border-zinc-100 flex items-center justify-between gap-1.5 print:hidden">
+            <button
+              type="button"
+              onClick={handlePrevPeriodMonth}
+              disabled={selectedMonth <= '2025-01'}
+              className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
+                selectedMonth <= '2025-01'
+                  ? 'bg-zinc-50 border-zinc-200 text-zinc-300 cursor-not-allowed'
+                  : 'bg-zinc-50 hover:bg-emerald-50 border-zinc-200 hover:border-emerald-300 text-zinc-700 hover:text-[#0E6A3B] cursor-pointer'
+              }`}
+              title="Mes anterior"
+              aria-label="Mes anterior"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div className="relative flex-1 min-w-0">
+              <select
+                value={selectedMonth}
+                onChange={(e) => onSelectMonth(e.target.value)}
+                className="w-full h-7 appearance-none pl-2.5 pr-6 rounded-lg bg-emerald-50/75 hover:bg-emerald-100/80 border border-emerald-200/90 text-emerald-950 font-bold text-[11px] text-center cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-500 truncate"
+                title="Mes y año consultado. Pulsa para cambiar o usa las flechas."
+              >
+                {!availableMonths.includes(selectedMonth) && (
+                  <option value={selectedMonth}>{formatMonthName(selectedMonth)}</option>
+                )}
+                {availableMonths.map((m) => {
+                  const mClosure = monthlyClosures.find((c) => c.month === m);
+                  const prefix = mClosure?.isLocked || mClosure?.isClosed ? '🔒 ' : '🔓 ';
+                  return (
+                    <option key={m} value={m}>
+                      {prefix}{formatMonthName(m)}
+                    </option>
+                  );
+                })}
+              </select>
+              <ChevronDown className="w-3 h-3 text-emerald-800 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleNextPeriodMonth}
+              disabled={selectedMonth >= maxAvailableMonth}
+              className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
+                selectedMonth >= maxAvailableMonth
+                  ? 'bg-zinc-50 border-zinc-200 text-zinc-300 cursor-not-allowed'
+                  : 'bg-zinc-50 hover:bg-emerald-50 border-zinc-200 hover:border-emerald-300 text-zinc-700 hover:text-[#0E6A3B] cursor-pointer'
+              }`}
+              title="Mes siguiente"
+              aria-label="Mes siguiente"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Caso A: Cuenta con saldo oficial cerrado/auditado y movimientos posteriores pendientes de extracto */}
         {hasPendingNextMonthMovements && recalc && (
           <div className="mt-3.5 pt-3 border-t border-sky-200/90 bg-sky-50/80 -mx-4 -mb-4 sm:-mx-5 sm:-mb-5 p-3.5 sm:px-4 rounded-b-xl space-y-2">
@@ -624,7 +717,11 @@ export const BankAccountsList: React.FC<BankAccountsListProps> = ({
               </span>
             </div>
             <p className="text-xs text-zinc-600 mt-0.5">
-              Control consolidado de saldos, cuentas corrientes, depósitos y carteras
+              {selectedMonth ? (
+                <>Control consolidado al cierre de <strong className="text-[#092B19]">{formatMonthName(selectedMonth)}</strong></>
+              ) : (
+                <>Control consolidado de saldos, cuentas corrientes, depósitos y carteras</>
+              )}
             </p>
           </div>
         </div>
