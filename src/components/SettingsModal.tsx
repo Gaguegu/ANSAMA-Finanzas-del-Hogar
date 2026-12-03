@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { 
   X, 
   Download, 
@@ -17,7 +17,8 @@ import {
   EyeOff,
   ShieldAlert,
   FileKey,
-  Landmark
+  Landmark,
+  ArrowRight
 } from 'lucide-react';
 import { AppState } from '../types';
 import {
@@ -27,7 +28,8 @@ import {
   cleanAndRestoreBackup,
   previewBankBalancesFromBackup,
   restoreBankBalancesOnlyFromBackup,
-  BalancesOnlyBackupPreview
+  BalancesOnlyBackupPreview,
+  formatCurrency
 } from '../utils/storage';
 import { encryptData, decryptData, hashPassword } from '../utils/crypto';
 import { APP_VERSION } from '../version';
@@ -57,6 +59,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const balancesFileInputRef = useRef<HTMLInputElement>(null);
+  const modalBodyRef = useRef<HTMLDivElement>(null);
   const [showConfirmZero, setShowConfirmZero] = useState(false);
   const [showSuccessToast, setShowSuccessToast] = useState<string | null>(null);
 
@@ -70,6 +73,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Decryption modal state for imported encrypted files
   const [pendingEncryptedContent, setPendingEncryptedContent] = useState<string | null>(null);
+  const [pendingFileName, setPendingFileName] = useState<string>('');
   const [importMode, setImportMode] = useState<'full' | 'balances_only'>('full');
   const [pendingBalancesPreview, setPendingBalancesPreview] = useState<BalancesOnlyBackupPreview | null>(null);
   const [importPasswordInput, setImportPasswordInput] = useState('');
@@ -83,6 +87,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isEncryptingExport, setIsEncryptingExport] = useState(false);
   const [showExportPassword, setShowExportPassword] = useState(false);
   const [showImportPassword, setShowImportPassword] = useState(false);
+
+  useEffect(() => {
+    if (pendingEncryptedContent || pendingBalancesPreview || showSuccessToast) {
+      modalBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [pendingEncryptedContent, pendingBalancesPreview, showSuccessToast]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setPendingEncryptedContent(null);
+      setPendingBalancesPreview(null);
+      setImportPasswordInput('');
+      setImportPasswordError(null);
+      setGeneralImportError(null);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -161,6 +181,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
     setGeneralImportError(null);
     setPendingBalancesPreview(null);
+    setPendingFileName(file.name);
     setImportMode(mode);
 
     const reader = new FileReader();
@@ -180,7 +201,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         const data = parsed.state || parsed;
         if (data && (Array.isArray(data.accounts) || Array.isArray(data.transactions) || Array.isArray(data.monthlyClosures))) {
           if (mode === 'balances_only') {
-            const preview = previewBankBalancesFromBackup(appState, data);
+            const preview = previewBankBalancesFromBackup(appState, data, file.name);
             setPendingBalancesPreview(preview);
             setGeneralImportError(null);
           } else {
@@ -221,7 +242,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
       if (data && (Array.isArray(data.accounts) || Array.isArray(data.transactions) || Array.isArray(data.monthlyClosures))) {
         if (importMode === 'balances_only') {
-          const preview = previewBankBalancesFromBackup(appState, data);
+          const preview = previewBankBalancesFromBackup(appState, data, pendingFileName);
           setPendingEncryptedContent(null);
           setImportPasswordInput('');
           setPendingBalancesPreview(preview);
@@ -409,13 +430,188 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+        <div ref={modalBodyRef} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
           
           {/* Notification Toast */}
           {showSuccessToast && (
             <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900 flex items-center gap-2.5 animate-in fade-in">
               <CheckCircle2 className="w-4 h-4 text-[#0E6A3B] shrink-0" />
               <span>{showSuccessToast}</span>
+            </div>
+          )}
+
+          {/* Focused Top Prompt: Encrypted Backup Password */}
+          {pendingEncryptedContent && (
+            <div className="p-4 rounded-xl bg-zinc-900 border-2 border-amber-500 text-white space-y-3 shadow-lg animate-in fade-in">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-amber-400 font-bold text-xs">
+                  <KeyRound className="w-4 h-4" />
+                  <span>
+                    {importMode === 'balances_only'
+                      ? 'Archivo Protegido — Solo Saldos de Bancos'
+                      : 'Archivo Protegido con Contraseña'}
+                  </span>
+                </div>
+                {pendingFileName && (
+                  <span className="text-[10px] text-zinc-400 font-mono truncate max-w-[180px]" title={pendingFileName}>
+                    {pendingFileName}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-zinc-300 leading-relaxed">
+                {importMode === 'balances_only'
+                  ? 'Introduce la contraseña de esta copia para extraer únicamente los saldos y cierres bancarios. Tus movimientos actuales NO se tocarán.'
+                  : 'Esta copia de seguridad contiene datos cifrados. Introduce la contraseña con la que fue generada para descifrarla y restaurar tus cuentas:'}
+              </p>
+
+              {importPasswordError && (
+                <div className="p-2 bg-rose-500/20 border border-rose-500/40 rounded-lg text-rose-300 text-xs flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{importPasswordError}</span>
+                </div>
+              )}
+
+              <div className="relative">
+                <input
+                  type={showImportPassword ? 'text' : 'password'}
+                  value={importPasswordInput}
+                  onChange={(e) => {
+                    setImportPasswordInput(e.target.value);
+                    setImportPasswordError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && importPasswordInput.trim() && !isDecrypting) {
+                      handleConfirmDecryptImport();
+                    }
+                  }}
+                  autoComplete="off"
+                  data-1p-ignore="true"
+                  placeholder="Introduce la contraseña del archivo manualmente..."
+                  className="w-full pl-3 pr-10 py-2 text-xs bg-zinc-800 border border-zinc-700 rounded-lg text-white placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-amber-500 font-mono"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowImportPassword(!showImportPassword)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white p-1 rounded transition-colors cursor-pointer"
+                  title={showImportPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
+                >
+                  {showImportPassword ? (
+                    <EyeOff className="w-4 h-4 text-amber-400" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingEncryptedContent(null);
+                    setImportPasswordInput('');
+                    setImportPasswordError(null);
+                  }}
+                  className="px-3 py-1.5 text-xs text-zinc-400 hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDecryptImport}
+                  disabled={isDecrypting || !importPasswordInput.trim()}
+                  className="px-3 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {isDecrypting
+                    ? 'Descifrando...'
+                    : importMode === 'balances_only'
+                      ? 'Descifrar y Revisar Saldos'
+                      : 'Descifrar y Restaurar'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Focused Top Prompt: Balances-Only Confirmation Preview */}
+          {pendingBalancesPreview && (
+            <div className="p-4 rounded-xl bg-emerald-950 border-2 border-emerald-400 text-white space-y-3 shadow-lg animate-in fade-in">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-emerald-300 font-bold text-xs">
+                  <Landmark className="w-4 h-4" />
+                  <span>Confirmar Recuperación Solo de Saldos Bancarios</span>
+                </div>
+                {pendingBalancesPreview.fileName && (
+                  <span className="text-[10px] text-emerald-300/80 font-mono truncate max-w-[180px]" title={pendingBalancesPreview.fileName}>
+                    {pendingBalancesPreview.fileName}
+                  </span>
+                )}
+              </div>
+
+              <div className="text-[11px] text-emerald-100/90 space-y-1.5 leading-relaxed bg-emerald-900/50 rounded-lg p-3 border border-emerald-700/60">
+                <div>
+                  • Cuentas coincidentes a recuperar:{' '}
+                  <strong className="text-white">{pendingBalancesPreview.matchedAccountsCount} cuentas</strong>
+                </div>
+                <div>
+                  • Meses con cierres en esta copia:{' '}
+                  <strong className="text-white">
+                    {pendingBalancesPreview.closuresCount} meses
+                    {pendingBalancesPreview.earliestMonth && pendingBalancesPreview.latestMonth
+                      ? ` (${pendingBalancesPreview.earliestMonth} a ${pendingBalancesPreview.latestMonth})`
+                      : ''}
+                  </strong>
+                </div>
+                {pendingBalancesPreview.latestClosureBackupTotal !== null && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span>• Cierre {pendingBalancesPreview.latestMonth}:</span>
+                    {pendingBalancesPreview.latestClosureCurrentTotal !== null && (
+                      <>
+                        <span className="text-zinc-300 line-through">
+                          {formatCurrency(pendingBalancesPreview.latestClosureCurrentTotal)}
+                        </span>
+                        <ArrowRight className="w-3 h-3 text-emerald-300" />
+                      </>
+                    )}
+                    <strong className="text-emerald-300">
+                      {formatCurrency(pendingBalancesPreview.latestClosureBackupTotal)}
+                    </strong>
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span>• Saldo en cuentas actuales:</span>
+                  <span className="text-zinc-300 line-through">
+                    {formatCurrency(pendingBalancesPreview.currentAccountsTotal)}
+                  </span>
+                  <ArrowRight className="w-3 h-3 text-emerald-300" />
+                  <strong className="text-emerald-300">
+                    {formatCurrency(pendingBalancesPreview.backupAccountsTotal)}
+                  </strong>
+                </div>
+                <div className="pt-1 border-t border-emerald-700/50">
+                  • Movimientos actuales protegidos:{' '}
+                  <strong className="text-emerald-300">
+                    {appState.transactions.length} movimientos (NO se tocarán)
+                  </strong>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingBalancesPreview(null)}
+                  className="px-3 py-1.5 text-xs text-emerald-200 hover:bg-emerald-900 rounded-lg transition-colors cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmRestoreBalancesOnly}
+                  className="px-3.5 py-2 text-xs font-bold bg-[#0E6A3B] hover:bg-emerald-700 text-white rounded-lg border border-emerald-400/60 transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  Aplicar Solo Saldos Ahora
+                </button>
+              </div>
             </div>
           )}
 
@@ -733,129 +929,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          {/* Modal prompt when importing encrypted copy */}
-          {pendingEncryptedContent && (
-            <div className="p-4 rounded-xl bg-zinc-900 border border-amber-500/50 text-white space-y-3 animate-in fade-in">
-              <div className="flex items-center gap-2 text-amber-400 font-bold text-xs">
-                <KeyRound className="w-4 h-4" />
-                <span>
-                  {importMode === 'balances_only'
-                    ? 'Archivo Protegido — Solo Saldos de Bancos'
-                    : 'Archivo Protegido con Contraseña'}
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-300 leading-relaxed">
-                {importMode === 'balances_only'
-                  ? 'Introduce la contraseña de la copia para leer únicamente los saldos y cierres bancarios. Tus movimientos actuales NO se tocarán.'
-                  : 'Esta copia de seguridad contiene datos cifrados. Introduce la contraseña con la que fue generada para descifrarla y restaurar tus cuentas:'}
-              </p>
-
-              {importPasswordError && (
-                <div className="p-2 bg-rose-500/20 border border-rose-500/40 rounded-lg text-rose-300 text-xs flex items-center gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>{importPasswordError}</span>
-                </div>
-              )}
-
-              <div className="relative">
-                <input
-                  type={showImportPassword ? 'text' : 'password'}
-                  value={importPasswordInput}
-                  onChange={(e) => {
-                    setImportPasswordInput(e.target.value);
-                    setImportPasswordError(null);
-                  }}
-                  autoComplete="off"
-                  data-1p-ignore="true"
-                  placeholder="Introduce la contraseña del archivo manualmente..."
-                  className="w-full pl-3 pr-10 py-2 text-xs bg-zinc-800 border border-zinc-700 rounded-lg text-white placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-amber-500 font-mono"
-                  autoFocus
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowImportPassword(!showImportPassword)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white p-1 rounded transition-colors cursor-pointer"
-                  title={showImportPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
-                >
-                  {showImportPassword ? (
-                    <EyeOff className="w-4 h-4 text-amber-400" />
-                  ) : (
-                    <Eye className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
-              <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setPendingEncryptedContent(null)}
-                  className="px-3 py-1.5 text-xs text-zinc-400 hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmDecryptImport}
-                  disabled={isDecrypting || !importPasswordInput.trim()}
-                  className="px-3 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  {isDecrypting
-                    ? 'Descifrando...'
-                    : importMode === 'balances_only'
-                      ? 'Descifrar y Revisar Saldos'
-                      : 'Descifrar y Restaurar'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Confirmation preview card when restoring bank balances only */}
-          {pendingBalancesPreview && (
-            <div className="p-4 rounded-xl bg-emerald-950 border border-emerald-500/60 text-white space-y-3 animate-in fade-in">
-              <div className="flex items-center gap-2 text-emerald-300 font-bold text-xs">
-                <Landmark className="w-4 h-4" />
-                <span>Confirmar Recuperación Solo de Saldos Bancarios</span>
-              </div>
-              <div className="text-[11px] text-emerald-100/90 space-y-1 leading-relaxed bg-emerald-900/50 rounded-lg p-3 border border-emerald-700/50">
-                <div>
-                  • Cuentas bancarias coincidentes a recuperar:{' '}
-                  <strong className="text-white">{pendingBalancesPreview.matchedAccountsCount} cuentas</strong>
-                </div>
-                <div>
-                  • Cierres mensuales detectados en la copia:{' '}
-                  <strong className="text-white">
-                    {pendingBalancesPreview.closuresCount} meses
-                    {pendingBalancesPreview.earliestMonth && pendingBalancesPreview.latestMonth
-                      ? ` (${pendingBalancesPreview.earliestMonth} a ${pendingBalancesPreview.latestMonth})`
-                      : ''}
-                  </strong>
-                </div>
-                <div>
-                  • Movimientos actuales protegidos:{' '}
-                  <strong className="text-emerald-300">
-                    {appState.transactions.length} movimientos (NO se modificarán)
-                  </strong>
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setPendingBalancesPreview(null)}
-                  className="px-3 py-1.5 text-xs text-emerald-200 hover:bg-emerald-900 rounded-lg transition-colors cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmRestoreBalancesOnly}
-                  className="px-3 py-1.5 text-xs font-bold bg-[#0E6A3B] hover:bg-emerald-700 text-white rounded-lg border border-emerald-400/50 transition-colors cursor-pointer flex items-center gap-1.5"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Aplicar Solo Saldos
-                </button>
-              </div>
-            </div>
-          )}
+          {/* End of dynamic import prompts (rendered at top of modal so always visible) */}
 
           {/* Start from Zero / Reset Section */}
           <div className="pt-4 border-t border-zinc-100 space-y-3">

@@ -1169,10 +1169,15 @@ export function cleanAndRestoreBackup(parsed: any): AppState {
 
 export interface BalancesOnlyBackupPreview {
   rawBackupData: any;
+  fileName?: string;
   matchedAccountsCount: number;
   closuresCount: number;
   earliestMonth: string | null;
   latestMonth: string | null;
+  currentAccountsTotal: number;
+  backupAccountsTotal: number;
+  latestClosureCurrentTotal: number | null;
+  latestClosureBackupTotal: number | null;
 }
 
 function normalizeMatchText(val?: string): string {
@@ -1181,7 +1186,8 @@ function normalizeMatchText(val?: string): string {
 
 function findMatchingBackupAccount(
   acc: BankAccount,
-  backupAccounts: BankAccount[]
+  backupAccounts: BankAccount[],
+  currentAccounts?: BankAccount[]
 ): BankAccount | undefined {
   const byId = backupAccounts.find((b) => b.id === acc.id);
   if (byId) return byId;
@@ -1202,9 +1208,19 @@ function findMatchingBackupAccount(
 
   const accName = normalizeMatchText(acc.accountName);
   if (accName) {
-    return backupAccounts.find(
+    const byName = backupAccounts.find(
       (b) => b.bankId === acc.bankId && normalizeMatchText(b.accountName) === accName
     );
+    if (byName) return byName;
+  }
+
+  // Fallback si solo hay 1 cuenta de ese banco y tipo en ambos lados
+  if (currentAccounts) {
+    const sameCurr = currentAccounts.filter((c) => c.bankId === acc.bankId && c.type === acc.type);
+    const sameBack = backupAccounts.filter((b) => b.bankId === acc.bankId && b.type === acc.type);
+    if (sameCurr.length === 1 && sameBack.length === 1) {
+      return sameBack[0];
+    }
   }
 
   return undefined;
@@ -1212,7 +1228,8 @@ function findMatchingBackupAccount(
 
 export function previewBankBalancesFromBackup(
   currentState: AppState,
-  parsed: any
+  parsed: any,
+  fileName?: string
 ): BalancesOnlyBackupPreview {
   if (!parsed) {
     throw new Error('El archivo no contiene un formato de datos válido.');
@@ -1229,20 +1246,49 @@ export function previewBankBalancesFromBackup(
     throw new Error('La copia no contiene cuentas bancarias ni cierres mensuales válidos.');
   }
 
-  const matchedAccountsCount = currentState.accounts.filter((acc) =>
-    Boolean(findMatchingBackupAccount(acc, backupAccounts))
-  ).length;
+  let matchedAccountsCount = 0;
+  let currentAccountsTotal = 0;
+  let backupAccountsTotal = 0;
 
-  const sortedMonths = backupClosures
-    .map((c) => c.month)
-    .sort((a, b) => a.localeCompare(b));
+  for (const acc of currentState.accounts) {
+    const match = findMatchingBackupAccount(acc, backupAccounts, currentState.accounts);
+    if (match) {
+      matchedAccountsCount++;
+      currentAccountsTotal += Number(acc.balance) || 0;
+      backupAccountsTotal += Number(match.balance) || 0;
+    }
+  }
+
+  const sortedClosures = [...backupClosures].sort((a, b) => a.month.localeCompare(b.month));
+  const earliestMonth = sortedClosures.length > 0 ? sortedClosures[0].month : null;
+  const latestClosure = sortedClosures.length > 0 ? sortedClosures[sortedClosures.length - 1] : null;
+  const latestMonth = latestClosure ? latestClosure.month : null;
+
+  let latestClosureCurrentTotal: number | null = null;
+  let latestClosureBackupTotal: number | null = null;
+  if (latestClosure && latestClosure.auditedBalances) {
+    latestClosureBackupTotal = Object.entries(latestClosure.auditedBalances)
+      .filter(([id]) => id !== 'acc-bbva-tarjeta')
+      .reduce((s, [, v]) => s + (Number(v) || 0), 0);
+    const currLatest = (currentState.monthlyClosures || []).find((c) => c.month === latestClosure.month);
+    if (currLatest && currLatest.auditedBalances) {
+      latestClosureCurrentTotal = Object.entries(currLatest.auditedBalances)
+        .filter(([id]) => id !== 'acc-bbva-tarjeta')
+        .reduce((s, [, v]) => s + (Number(v) || 0), 0);
+    }
+  }
 
   return {
     rawBackupData: raw,
+    fileName,
     matchedAccountsCount,
     closuresCount: backupClosures.length,
-    earliestMonth: sortedMonths.length > 0 ? sortedMonths[0] : null,
-    latestMonth: sortedMonths.length > 0 ? sortedMonths[sortedMonths.length - 1] : null
+    earliestMonth,
+    latestMonth,
+    currentAccountsTotal: Math.round(currentAccountsTotal * 100) / 100,
+    backupAccountsTotal: Math.round(backupAccountsTotal * 100) / 100,
+    latestClosureCurrentTotal: latestClosureCurrentTotal !== null ? Math.round(latestClosureCurrentTotal * 100) / 100 : null,
+    latestClosureBackupTotal: latestClosureBackupTotal !== null ? Math.round(latestClosureBackupTotal * 100) / 100 : null
   };
 }
 
@@ -1281,7 +1327,7 @@ export function restoreBankBalancesOnlyFromBackup(
   const matchedAccountsMap = new Map<string, BankAccount>();
 
   const updatedAccounts: BankAccount[] = currentState.accounts.map((acc) => {
-    const match = findMatchingBackupAccount(acc, backupAccounts);
+    const match = findMatchingBackupAccount(acc, backupAccounts, currentState.accounts);
     if (!match) return acc;
 
     updatedAccountsCount++;
