@@ -1550,6 +1550,8 @@ export default function App() {
               onLockExercise={handleLockExercise}
               onRestoreAuditedClosures={handleRestoreAuditedClosures}
               onUpdateClosure={handleUpdateClosure}
+              onUpdateTransaction={handleEditTransaction}
+              onDeleteTransaction={handleDeleteTransaction}
             />
           </div>
         )}

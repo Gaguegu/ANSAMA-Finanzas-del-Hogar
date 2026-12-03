@@ -665,6 +665,16 @@ export async function parsePdfStatementFile(
       titleNorm.includes('traspaso desde') ||
       titleNorm.includes('bizum recibido');
 
+    const isIncomingContext =
+      titleNorm.includes('a tu favor') ||
+      titleNorm.includes('a mi favor') ||
+      titleNorm.includes('recibid') ||
+      titleNorm.includes('ingreso') ||
+      titleNorm.includes('abono') ||
+      titleNorm.includes('interes') ||
+      titleNorm.includes('sanchez') ||
+      titleNorm.includes('andres');
+
     const isExplicitExpense =
       titleNorm.includes('compra') || // Compra de acciones / ETF saca efectivo
       titleNorm.includes('buy') ||
@@ -693,8 +703,7 @@ export async function parsePdfStatementFile(
       titleNorm.includes('transferencia emitida') ||
       titleNorm.includes('transferencia realizada') ||
       titleNorm.includes('transferencia ordenada') ||
-      titleNorm.includes('a favor de') ||
-      titleNorm.includes('a favor') ||
+      (!isIncomingContext && (titleNorm.includes('a favor de') || titleNorm.includes('a favor'))) ||
       titleNorm.includes('transferencia a ') ||
       titleNorm.includes('transf. a') ||
       titleNorm.includes('transferencia inmediata a') ||
@@ -714,14 +723,20 @@ export async function parsePdfStatementFile(
       transactionAmount = Math.abs(amountCandidate.val);
       balanceAfter = balanceCandidate.val;
 
-      // 1. Prioridad semántica inequívoca (las ventas de acciones, dividendos, intereses son siempre ingresos; compras y cargos siempre gastos)
-      if (isExplicitIncome && !isExplicitExpense) {
+      const amtTrim = amountCandidate.str.trim();
+      const hasExplicitPlus = amtTrim.startsWith('+') || (amtTrim.includes('+') && !amtTrim.includes('-'));
+      const hasExplicitMinus = amtTrim.startsWith('-') || amountCandidate.val < 0;
+
+      // 1. Prioridad a signo explícito en el importe del extracto (+ / -) salvo retenciones fiscales
+      if (titleNorm.includes('retencion')) {
+        transactionType = 'expense';
+      } else if (hasExplicitPlus && !hasExplicitMinus) {
+        transactionType = 'income';
+      } else if (hasExplicitMinus && !hasExplicitPlus) {
+        transactionType = 'expense';
+      } else if (isExplicitIncome && !isExplicitExpense) {
         transactionType = 'income';
       } else if (isExplicitExpense && !isExplicitIncome) {
-        transactionType = 'expense';
-      } else if (amountCandidate.str.includes('+')) {
-        transactionType = 'income';
-      } else if (amountCandidate.str.includes('-')) {
         transactionType = 'expense';
       } else {
         // 2. Probar por posición de columna X (si detectamos Entrada / Salida en cabecera)
@@ -844,27 +859,59 @@ export async function parsePdfStatementFile(
   // Verificación matemática de signo basada en el saldo continuo (balanceAfter)
   // Comprobar la dirección temporal del extracto (cronológico antiguo->nuevo vs nuevo->antiguo)
   if (rows.length >= 2) {
-    const isOldestFirst = rows[0].date <= rows[rows.length - 1].date;
+    let oldestFirstMatches = 0;
+    let newestFirstMatches = 0;
 
     for (let k = 1; k < rows.length; k++) {
       const prev = rows[k - 1];
       const curr = rows[k];
       if (prev.balanceAfter !== undefined && curr.balanceAfter !== undefined) {
-        // Si el extracto avanza en el tiempo (prev es anterior, curr es posterior):
-        // aumento de saldo = curr - prev > 0
-        // Si el extracto va hacia atrás (prev es posterior, curr es anterior):
-        // aumento de saldo del movimiento curr = prev - curr > 0
-        const diff = isOldestFirst
-          ? Math.round((curr.balanceAfter - prev.balanceAfter) * 100) / 100
-          : Math.round((prev.balanceAfter - curr.balanceAfter) * 100) / 100;
+        if (Math.abs(Math.abs(curr.balanceAfter - prev.balanceAfter) - curr.amount) <= 0.02) {
+          oldestFirstMatches++;
+        }
+        if (Math.abs(Math.abs(prev.balanceAfter - curr.balanceAfter) - prev.amount) <= 0.02) {
+          newestFirstMatches++;
+        }
+      }
+    }
 
-        // Si el saldo aumentó claramente, es un ingreso. Si disminuyó claramente, es un gasto.
-        if (diff > 0.01) {
-          curr.type = 'income';
-          curr.suggestedCategoryId = guessCategory(curr.title, curr.amount, categories);
-        } else if (diff < -0.01) {
-          curr.type = 'expense';
-          curr.suggestedCategoryId = guessCategory(curr.title, -curr.amount, categories);
+    const firstDate = rows[0].date;
+    const lastDate = rows[rows.length - 1].date;
+    const isOldestFirst =
+      firstDate < lastDate
+        ? true
+        : firstDate > lastDate
+          ? false
+          : oldestFirstMatches >= newestFirstMatches;
+
+    for (let k = 1; k < rows.length; k++) {
+      const prev = rows[k - 1];
+      const curr = rows[k];
+      if (prev.balanceAfter !== undefined && curr.balanceAfter !== undefined) {
+        if (isOldestFirst) {
+          // Antiguo -> Nuevo: curr es posterior a prev, por lo que curr - prev corresponde a curr
+          const diff = Math.round((curr.balanceAfter - prev.balanceAfter) * 100) / 100;
+          if (Math.abs(Math.abs(diff) - curr.amount) <= 0.02) {
+            if (diff > 0.01) {
+              curr.type = 'income';
+              curr.suggestedCategoryId = guessCategory(curr.title, curr.amount, categories, existingAccounts, existingTransactions);
+            } else if (diff < -0.01) {
+              curr.type = 'expense';
+              curr.suggestedCategoryId = guessCategory(curr.title, -curr.amount, categories, existingAccounts, existingTransactions);
+            }
+          }
+        } else {
+          // Nuevo -> Antiguo: prev es posterior a curr, por lo que prev - curr corresponde a prev (no a curr)
+          const diff = Math.round((prev.balanceAfter - curr.balanceAfter) * 100) / 100;
+          if (Math.abs(Math.abs(diff) - prev.amount) <= 0.02) {
+            if (diff > 0.01) {
+              prev.type = 'income';
+              prev.suggestedCategoryId = guessCategory(prev.title, prev.amount, categories, existingAccounts, existingTransactions);
+            } else if (diff < -0.01) {
+              prev.type = 'expense';
+              prev.suggestedCategoryId = guessCategory(prev.title, -prev.amount, categories, existingAccounts, existingTransactions);
+            }
+          }
         }
       }
     }

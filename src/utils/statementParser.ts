@@ -657,6 +657,20 @@ export function extractRowsWithMapping(
   const expenseIdx = mapping.expenseCol ? headers.indexOf(mapping.expenseCol) : -1;
   const balanceIdx = mapping.balanceCol ? headers.indexOf(mapping.balanceCol) : -1;
 
+  // Detectar si el archivo ya usa signos negativos explícitos en la columna de importe
+  let hasExplicitNegativeAmounts = false;
+  if (amountIdx >= 0) {
+    for (let r = headerRowIndex + 1; r < rawData.length; r++) {
+      const rowArr = rawData[r];
+      if (!rowArr || rowArr.length === 0) continue;
+      const v = parseAmountNumber(rowArr[amountIdx]);
+      if (v !== null && v < 0) {
+        hasExplicitNegativeAmounts = true;
+        break;
+      }
+    }
+  }
+
   for (let r = headerRowIndex + 1; r < rawData.length; r++) {
     const rawRowArray = rawData[r];
     if (!rawRowArray || rawRowArray.length === 0) continue;
@@ -804,10 +818,20 @@ export function extractRowsWithMapping(
 
     let type: 'income' | 'expense' = signedAmount >= 0 ? 'income' : 'expense';
 
-    // Regla semántica bancaria: Si la columna no traía signo negativo pero el concepto indica claramente una salida/gasto
-    // (muy frecuente en extractos de Trade Republic o bancos donde los cargos/transferencias se exportan en valor absoluto)
-    if (signedAmount > 0 && !(incomeIdx >= 0 && expenseIdx >= 0)) {
+    // Regla semántica bancaria: SOLO si la columna de importes viene sin signos negativos (valores absolutos)
+    // y tampoco hay columnas separadas de Entrada/Salida, inferimos gastos por el concepto
+    if (signedAmount > 0 && !hasExplicitNegativeAmounts && !(incomeIdx >= 0 && expenseIdx >= 0)) {
       const lowerTitle = title.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const isIncomingFavor =
+        lowerTitle.includes('a tu favor') ||
+        lowerTitle.includes('a mi favor') ||
+        lowerTitle.includes('recibid') ||
+        lowerTitle.includes('ingreso') ||
+        lowerTitle.includes('abono') ||
+        lowerTitle.includes('interes') ||
+        lowerTitle.includes('sanchez') ||
+        lowerTitle.includes('andres');
+
       const isExplicitExpense =
         lowerTitle.startsWith('operar') ||
         lowerTitle.includes('compra') ||
@@ -822,8 +846,7 @@ export function extractRowsWithMapping(
         lowerTitle.includes('transferencia emitida') ||
         lowerTitle.includes('transferencia enviada') ||
         lowerTitle.includes('transferencia ordenada') ||
-        lowerTitle.includes('a favor de') ||
-        lowerTitle.includes('a favor') ||
+        (!isIncomingFavor && (lowerTitle.includes('a favor de') || lowerTitle.includes('a favor'))) ||
         lowerTitle.includes('transferencia a ') ||
         lowerTitle.includes('transf. a') ||
         lowerTitle.includes('transferencia inmediata a') ||
@@ -948,13 +971,64 @@ export function extractRowsWithMapping(
     });
   }
 
-  // Determinar dirección cronológica del extracto original
+  // Determinar dirección cronológica del extracto original y verificar signo con saldo continuo si existe
   let isOriginalOldestFirst = false;
   if (rows.length >= 2) {
+    let oldestFirstMatches = 0;
+    let newestFirstMatches = 0;
+
+    for (let k = 1; k < rows.length; k++) {
+      const prev = rows[k - 1];
+      const curr = rows[k];
+      if (prev.balanceAfter !== undefined && curr.balanceAfter !== undefined) {
+        if (Math.abs(Math.abs(curr.balanceAfter - prev.balanceAfter) - curr.amount) <= 0.02) {
+          oldestFirstMatches++;
+        }
+        if (Math.abs(Math.abs(prev.balanceAfter - curr.balanceAfter) - prev.amount) <= 0.02) {
+          newestFirstMatches++;
+        }
+      }
+    }
+
     const firstRowDate = rows[0].date;
     const lastRowDate = rows[rows.length - 1].date;
     if (firstRowDate < lastRowDate) {
       isOriginalOldestFirst = true;
+    } else if (firstRowDate > lastRowDate) {
+      isOriginalOldestFirst = false;
+    } else {
+      isOriginalOldestFirst = oldestFirstMatches > newestFirstMatches;
+    }
+
+    // Verificación matemática exacta contra balanceAfter
+    for (let k = 1; k < rows.length; k++) {
+      const prev = rows[k - 1];
+      const curr = rows[k];
+      if (prev.balanceAfter !== undefined && curr.balanceAfter !== undefined) {
+        if (isOriginalOldestFirst) {
+          const diff = Math.round((curr.balanceAfter - prev.balanceAfter) * 100) / 100;
+          if (Math.abs(Math.abs(diff) - curr.amount) <= 0.02) {
+            if (diff > 0.01 && curr.type !== 'income') {
+              curr.type = 'income';
+              curr.suggestedCategoryId = guessCategory(curr.title, curr.amount, categories, existingAccounts, existingTransactions);
+            } else if (diff < -0.01 && curr.type !== 'expense') {
+              curr.type = 'expense';
+              curr.suggestedCategoryId = guessCategory(curr.title, -curr.amount, categories, existingAccounts, existingTransactions);
+            }
+          }
+        } else {
+          const diff = Math.round((prev.balanceAfter - curr.balanceAfter) * 100) / 100;
+          if (Math.abs(Math.abs(diff) - prev.amount) <= 0.02) {
+            if (diff > 0.01 && prev.type !== 'income') {
+              prev.type = 'income';
+              prev.suggestedCategoryId = guessCategory(prev.title, prev.amount, categories, existingAccounts, existingTransactions);
+            } else if (diff < -0.01 && prev.type !== 'expense') {
+              prev.type = 'expense';
+              prev.suggestedCategoryId = guessCategory(prev.title, -prev.amount, categories, existingAccounts, existingTransactions);
+            }
+          }
+        }
+      }
     }
   }
 

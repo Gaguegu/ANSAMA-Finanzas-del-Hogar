@@ -18,7 +18,11 @@ import {
   Sparkles,
   ShieldCheck,
   Lock,
-  Unlock
+  Unlock,
+  AlertTriangle,
+  ArrowLeftRight,
+  Trash2,
+  X
 } from 'lucide-react';
 import { AppState, BankAccount, Transaction, MonthClosure } from '../types';
 import { formatCurrency, isCapitalTransfer, getAccountBalanceForMonth, isAccountActiveInYear, isAccountActiveInMonth } from '../utils/storage';
@@ -29,6 +33,8 @@ interface YearlyClosureProps {
   onLockExercise?: () => void;
   onUpdateClosure?: (closure: MonthClosure) => void;
   onRestoreAuditedClosures?: () => void;
+  onUpdateTransaction?: (tx: Transaction) => void;
+  onDeleteTransaction?: (id: string) => void;
 }
 
 const MONTH_NAMES_SHORT = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
@@ -41,7 +47,9 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
   appState, 
   onLockExercise, 
   onUpdateClosure,
-  onRestoreAuditedClosures 
+  onRestoreAuditedClosures,
+  onUpdateTransaction,
+  onDeleteTransaction
 }) => {
   const currentYear = new Date().getFullYear();
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
@@ -50,7 +58,8 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
   const [tableMetric, setTableMetric] = useState<'balance' | 'income' | 'expense' | 'net'>('balance');
   const [cashflowAccountFilter, setCashflowAccountFilter] = useState<string>('all');
   const [cashflowViewMode, setCashflowViewMode] = useState<'selected' | 'all-accounts'>('selected');
-  const [savingsViewMode, setSavingsViewMode] = useState<'real' | 'gross'>('real');
+  const [savingsViewMode, setSavingsViewMode] = useState<'real' | 'gross'>('gross');
+  const [auditMonthIdx, setAuditMonthIdx] = useState<number | null>(null);
 
   // Activar o desactivar blindaje contable de un mes específico
   const handleToggleMonthLock = (
@@ -227,9 +236,11 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         continue;
       }
 
-      // Flujos de movimientos de estas cuentas en este mes
+      // Flujos de movimientos de estas cuentas vigentes en este mes
+      const activeAccsForMonth = accounts.filter((a) => isAccountActiveInMonth(a, monthKey));
+      const activeAccIdsForMonth = new Set(activeAccsForMonth.map((a) => a.id));
       const txsInMonth = yearTransactions.filter(
-        (tx) => accIds.includes(tx.accountId) && tx.date.startsWith(`${selectedYear}-${monthNum}`)
+        (tx) => activeAccIdsForMonth.has(tx.accountId) && tx.date.startsWith(`${selectedYear}-${monthNum}`)
       );
 
       const grossInc = txsInMonth.filter((t) => t.type === 'income').reduce((sum, t) => sum + t.amount, 0);
@@ -254,6 +265,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
           let hasBankData = false;
           const seenKeys = new Set<string>();
           for (const a of accounts) {
+            if (!isAccountActiveInMonth(a, monthKey)) continue;
             const key = matchAccountToBenchmarkKey(a);
             if (key && !seenKeys.has(key) && closure.auditedByBank[key]) {
               seenKeys.add(key);
@@ -665,9 +677,12 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       }
 
       // 2. Meses posteriores al benchmark (ej: Oct, Nov, Dic 2026 o años futuros):
-      // Calcular siempre en vivo desde las transacciones reales según la perspectiva elegida ('real' vs 'gross')
-      const txs = yearTransactions.filter((t) => t.date.startsWith(prefix));
-      if (txs.length === 0 && closure?.isClosed && closure.auditedIncome !== undefined && closure.auditedExpense !== undefined && savingsViewMode === 'real') {
+      // Calcular siempre en vivo desde las transacciones de cuentas vigentes en ese mes
+      const activeIdsInMonth = new Set(
+        activeAccountsInYear.filter((a) => isAccountActiveInMonth(a, prefix)).map((a) => a.id)
+      );
+      const txs = yearTransactions.filter((t) => t.date.startsWith(prefix) && activeIdsInMonth.has(t.accountId));
+      if (txs.length === 0 && closure?.isClosed && closure.auditedIncome !== undefined && closure.auditedExpense !== undefined) {
         return {
           month: name,
           fullMonth: MONTH_NAMES_FULL[idx],
@@ -696,7 +711,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         hasActivity
       };
     });
-  }, [yearTransactions, selectedYear, savingsViewMode, currentBenchmark, appState.monthlyClosures]);
+  }, [yearTransactions, selectedYear, savingsViewMode, currentBenchmark, appState.monthlyClosures, activeAccountsInYear]);
 
   // Totales acumulados anuales exactos (suma de todos los meses mostrados en pantalla)
   const totalYearIncome = useMemo(() => {
@@ -716,14 +731,31 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
   // Cashflow desglosado para cada una de las cuentas individuales:
   // En cada cuenta individual se muestran TODAS sus entradas y salidas reales (coincidiendo con Movimientos y con Ene-Sep del Excel)
   const allAccountsMonthlyCashflow = useMemo(() => {
+    const usedBenchKeysByMonth: Array<Set<string>> = Array.from({ length: 12 }, () => new Set<string>());
+
     return activeAccountsInYear.map((acc) => {
       const benchKey = matchAccountToBenchmarkKey(acc);
 
       const months = MONTH_NAMES_SHORT.map((name, idx) => {
-        if (currentBenchmark && benchKey) {
+        const monthNum = String(idx + 1).padStart(2, '0');
+        const prefix = `${selectedYear}-${monthNum}`;
+
+        if (!isAccountActiveInMonth(acc, prefix)) {
+          return {
+            month: name,
+            fullMonth: MONTH_NAMES_FULL[idx],
+            income: 0,
+            expense: 0,
+            net: 0,
+            hasActivity: false
+          };
+        }
+
+        if (currentBenchmark && benchKey && !usedBenchKeysByMonth[idx].has(benchKey)) {
           const bMonth = currentBenchmark.months.find((m) => m.monthIndex === idx);
           const bData = bMonth?.byBank[benchKey];
           if (bData) {
+            usedBenchKeysByMonth[idx].add(benchKey);
             return {
               month: name,
               fullMonth: MONTH_NAMES_FULL[idx],
@@ -735,8 +767,6 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
           }
         }
 
-        const monthNum = String(idx + 1).padStart(2, '0');
-        const prefix = `${selectedYear}-${monthNum}`;
         const txs = yearTransactions.filter((t) => t.accountId === acc.id && t.date.startsWith(prefix));
         const income = txs
           .filter((t) => t.type === 'income')
@@ -775,9 +805,9 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
     if (cashflowAccountFilter === 'all') {
       return {
         title: 'Hogar Consolidado (Todas las Cuentas)',
-        subtitle: savingsViewMode === 'real'
-          ? 'Flujo de ahorro familiar real neto (en meses posteriores a septiembre excluye traspasos entre cuentas propias)'
-          : 'Flujo bruto de tesorería de todas las cuentas',
+        subtitle: savingsViewMode === 'gross'
+          ? 'Flujo bruto de bancos (criterio idéntico a tu Excel TOTAL y Movimientos en los 12 meses)'
+          : 'Flujo de ahorro familiar real neto (en meses posteriores a septiembre excluye traspasos entre cuentas propias)',
         bankColor: '#0E6A3B',
         months: monthlyCashflow,
         yearIncome: totalYearIncome,
@@ -795,6 +825,10 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       const bankColor = bankAccs[0]?.color || '#004481';
 
       const months = MONTH_NAMES_SHORT.map((name, idx) => {
+        const monthNum = String(idx + 1).padStart(2, '0');
+        const prefix = `${selectedYear}-${monthNum}`;
+        const activeBankAccs = bankAccs.filter((a) => isAccountActiveInMonth(a, prefix));
+
         const bMonth = currentBenchmark?.months.find((m) => m.monthIndex === idx);
         if (bMonth) {
           let bInc = 0;
@@ -802,7 +836,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
           let bNet = 0;
           let hasMatched = false;
           const seenKeys = new Set<string>();
-          for (const acc of bankAccs) {
+          for (const acc of activeBankAccs) {
             const key = matchAccountToBenchmarkKey(acc);
             if (key && !seenKeys.has(key) && bMonth.byBank[key]) {
               seenKeys.add(key);
@@ -824,10 +858,8 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
           }
         }
 
-        const monthNum = String(idx + 1).padStart(2, '0');
-        const prefix = `${selectedYear}-${monthNum}`;
         const txs = yearTransactions.filter(
-          (t) => bankAccs.some((a) => a.id === t.accountId) && t.date.startsWith(prefix)
+          (t) => activeBankAccs.some((a) => a.id === t.accountId) && t.date.startsWith(prefix)
         );
         const income = txs
           .filter((t) => t.type === 'income')
@@ -1117,13 +1149,13 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
                 Perspectiva de Cierre Contable
               </span>
               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-[#0E6A3B] border border-emerald-300">
-                {savingsViewMode === 'real' ? 'Ahorro Familiar Real' : 'Flujo Bruto'}
+                {savingsViewMode === 'gross' ? 'Flujo Bruto de Bancos' : 'Ahorro Familiar Real'}
               </span>
             </div>
             <span className="text-xs text-zinc-600 block mt-0.5">
-              {savingsViewMode === 'real'
-                ? 'Beneficio y ahorro familiar real (nóminas y rendimientos menos gastos del hogar, excluyendo traspasos entre cuentas)'
-                : 'Flujo bruto de cuentas (suma todas las entradas y salidas registradas en los extractos bancarios)'}
+              {savingsViewMode === 'gross'
+                ? 'Criterio idéntico a tu Excel TOTAL y Movimientos (suma todas las entradas y salidas registradas en los extractos de cada mes)'
+                : 'Beneficio y ahorro familiar real (en meses posteriores a septiembre excluye traspasos entre cuentas propias)'}
             </span>
           </div>
         </div>
@@ -1131,30 +1163,30 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         <div className="inline-flex bg-zinc-100 p-1 rounded-xl border border-zinc-200 text-xs shadow-2xs shrink-0 self-start md:self-auto flex-wrap gap-1">
           <button
             type="button"
-            onClick={() => setSavingsViewMode('real')}
+            onClick={() => setSavingsViewMode('gross')}
             className={`px-3.5 py-2 rounded-lg font-black transition-all cursor-pointer flex items-center gap-1.5 ${
-              savingsViewMode === 'real'
+              savingsViewMode === 'gross'
                 ? 'bg-[#0E6A3B] text-white shadow-xs'
                 : 'text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200'
             }`}
-            title="Ahorro familiar real limpio (excluye traspasos internos de capital y depósitos devueltos)"
+            title="Criterio idéntico a tu Excel TOTAL y a Movimientos en los 12 meses"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>💎 Ahorro Familiar Real</span>
+            <Building2 className="w-3.5 h-3.5" />
+            <span>🏦 Flujo Bruto de Bancos</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setSavingsViewMode('gross')}
+            onClick={() => setSavingsViewMode('real')}
             className={`px-3.5 py-2 rounded-lg font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-              savingsViewMode === 'gross'
+              savingsViewMode === 'real'
                 ? 'bg-zinc-800 text-white shadow-xs'
                 : 'text-zinc-600 hover:text-zinc-900'
             }`}
-            title="Ver la suma bruta de entradas y salidas de todos los extractos bancarios"
+            title="Ahorro familiar real limpio (en meses posteriores a septiembre excluye traspasos internos)"
           >
-            <Building2 className="w-3.5 h-3.5" />
-            <span>🏦 Flujo Bruto de Bancos</span>
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>💎 Ahorro Familiar Real</span>
           </button>
         </div>
       </div>
@@ -2003,33 +2035,53 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
                       </div>
                     </div>
 
-                    {/* Acción inferior: Estado y botón para Cerrar y Blindar cuando esté cuadrado */}
-                    <div className="mt-2.5 pt-1.5 border-t border-zinc-100 print:hidden">
+                    {/* Acción inferior: Estado, Desglose por Banco y botón para Cerrar/Reabrir */}
+                    <div className="mt-2.5 pt-1.5 border-t border-zinc-100 print:hidden space-y-1.5">
                       {isLocked ? (
                         <div className="flex items-center justify-between text-[10px] text-emerald-800 font-semibold">
                           <span className="flex items-center gap-1">
                             <ShieldCheck className="w-3 h-3 text-[#0E6A3B]" />
                             <span className="text-[9px]">Cuadre blindado</span>
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleMonthLock(monthKey, m.fullMonth, true, m)}
-                            className="text-[9px] text-zinc-400 hover:text-zinc-700 underline cursor-pointer"
-                            title="Reabrir mes si necesitas modificar saldos o movimientos"
-                          >
-                            Reabrir
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setAuditMonthIdx(idx)}
+                              className="text-[9px] text-[#0E6A3B] hover:underline font-bold cursor-pointer"
+                              title={`Ver desglose por banco y auditoría de movimientos de ${m.fullMonth} ${selectedYear}`}
+                            >
+                              Por banco
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleMonthLock(monthKey, m.fullMonth, true, m)}
+                              className="text-[9px] text-zinc-400 hover:text-zinc-700 underline cursor-pointer"
+                              title="Reabrir mes si necesitas modificar saldos o movimientos"
+                            >
+                              Reabrir
+                            </button>
+                          </div>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleToggleMonthLock(monthKey, m.fullMonth, false, m)}
-                          className="w-full py-1 px-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-[#0E6A3B] text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                          title={`Cerrar y blindar ${m.fullMonth} ${selectedYear} cuando esté cuadrado`}
-                        >
-                          <Lock className="w-2.5 h-2.5" />
-                          <span>Cerrar y Blindar Mes</span>
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleMonthLock(monthKey, m.fullMonth, false, m)}
+                            className="flex-1 py-1 px-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-[#0E6A3B] text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                            title={`Cerrar y blindar ${m.fullMonth} ${selectedYear} cuando esté cuadrado`}
+                          >
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>Cerrar y Blindar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAuditMonthIdx(idx)}
+                            className="py-1 px-2 rounded-lg bg-zinc-100 hover:bg-zinc-200 border border-zinc-200 text-zinc-700 text-[10px] font-bold cursor-pointer shrink-0"
+                            title={`Auditar por banco y revisar movimientos de ${m.fullMonth} ${selectedYear}`}
+                          >
+                            Por banco
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -2186,6 +2238,305 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
           </div>
         )}
       </div>
+
+      {/* Modal de Auditoría y Desglose por Banco de un Mes */}
+      {auditMonthIdx !== null && (() => {
+        const idx = auditMonthIdx;
+        const monthNum = String(idx + 1).padStart(2, '0');
+        const monthKey = `${selectedYear}-${monthNum}`;
+        const monthFull = MONTH_NAMES_FULL[idx];
+        const isLocked = isMonthLocked(idx);
+        const bMonth = currentBenchmark?.months.find((m) => m.monthIndex === idx);
+
+        const activeAccountsThisMonth = activeAccountsInYear.filter((a) => isAccountActiveInMonth(a, monthKey));
+        const activeIdsThisMonth = new Set(activeAccountsThisMonth.map((a) => a.id));
+        const rawMonthTxs = yearTransactions.filter(
+          (t) => t.date.startsWith(monthKey) && activeIdsThisMonth.has(t.accountId)
+        );
+
+        const usedBenchKeys = new Set<string>();
+        const perAccountRows = activeAccountsThisMonth.map((acc) => {
+          const accTxs = rawMonthTxs.filter((t) => t.accountId === acc.id);
+          const txInc = accTxs.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
+          const txExp = accTxs.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+          const benchKey = matchAccountToBenchmarkKey(acc);
+          const canUseBench = Boolean(bMonth && benchKey && !usedBenchKeys.has(benchKey) && bMonth.byBank[benchKey]);
+          if (canUseBench && benchKey) {
+            usedBenchKeys.add(benchKey);
+          }
+          const bData = canUseBench && benchKey ? bMonth!.byBank[benchKey] : undefined;
+          const inc = bData ? bData.income : txInc;
+          const exp = bData ? bData.expense : txExp;
+          return {
+            account: acc,
+            txCount: accTxs.length,
+            income: Math.round(inc * 100) / 100,
+            expense: Math.round(exp * 100) / 100,
+            net: Math.round((inc - exp) * 100) / 100
+          };
+        });
+
+        const sumInc = Math.round(perAccountRows.reduce((s, r) => s + r.income, 0) * 100) / 100;
+        const sumExp = Math.round(perAccountRows.reduce((s, r) => s + r.expense, 0) * 100) / 100;
+        const sumNet = Math.round((sumInc - sumExp) * 100) / 100;
+
+        // Detectar posibles duplicados exactos y movimientos grandes o con signo sospechoso (solo relevante en meses vivos sin benchmark)
+        const duplicateGroups = new Map<string, Transaction[]>();
+        rawMonthTxs.forEach((tx) => {
+          const normTitle = (tx.title || '').toLowerCase().trim().replace(/\s+/g, ' ');
+          const sig = `${tx.accountId}|${tx.date}|${tx.type}|${tx.amount.toFixed(2)}|${normTitle}`;
+          const list = duplicateGroups.get(sig) || [];
+          list.push(tx);
+          duplicateGroups.set(sig, list);
+        });
+        const duplicateTxs = Array.from(duplicateGroups.values())
+          .filter((grp) => grp.length > 1)
+          .flatMap((grp) => grp.slice(1));
+
+        const largeOrSuspiciousTxs = rawMonthTxs
+          .filter((tx) => {
+            const t = (tx.title || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+            const suspiciousExpense = tx.type === 'expense' && (
+              t.includes('dividendo') || t.includes('interes') || t.includes('abono') ||
+              t.includes('venta') || t.includes('transferencia recibida') || t.includes('a tu favor') ||
+              t.includes('nomina')
+            );
+            const suspiciousIncome = tx.type === 'income' && (
+              t.includes('compra ') || t.includes('retencion') || t.includes('comision') || t.includes('adeudo')
+            );
+            return suspiciousExpense || suspiciousIncome || tx.amount >= 5000;
+          })
+          .sort((a, b) => b.amount - a.amount)
+          .slice(0, 12);
+
+        const accountLookup = new Map(appState.accounts.map((a) => [a.id, a]));
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in print:hidden"
+            onClick={() => setAuditMonthIdx(null)}
+          >
+            <div
+              className="bg-white rounded-2xl border-2 border-emerald-600/40 shadow-xl max-w-3xl w-full max-h-[88vh] flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 border-b border-emerald-100 bg-emerald-50/80 flex items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-base font-black text-zinc-950">
+                      Desglose por Banco — {monthFull} {selectedYear}
+                    </h3>
+                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                      isLocked ? 'bg-emerald-100 text-emerald-950 border-emerald-300' : 'bg-amber-50 text-amber-900 border-amber-300'
+                    }`}>
+                      {isLocked ? 'Blindado' : 'Abierto'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-600 mt-0.5">
+                    Coteja cada cuenta bancaria contra tus Movimientos y detecta signos invertidos o duplicados.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {onUpdateClosure && !bMonth && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleMonthLock(monthKey, monthFull, isLocked, { income: sumInc, expense: sumExp, net: sumNet })}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer border ${
+                        isLocked
+                          ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                          : 'bg-[#0E6A3B] hover:bg-[#0a522d] text-white border-emerald-900'
+                      }`}
+                    >
+                      {isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                      <span>{isLocked ? 'Desblindar para corregir' : 'Cerrar y Blindar'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setAuditMonthIdx(null)}
+                    className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-5">
+                {/* Tabla por Cuenta */}
+                <div className="border border-zinc-200 rounded-xl overflow-hidden">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-500 uppercase font-bold text-[10px]">
+                      <tr>
+                        <th className="px-3.5 py-2.5">Banco / Cuenta</th>
+                        <th className="px-3.5 py-2.5 text-center">Movs</th>
+                        <th className="px-3.5 py-2.5 text-right">Ingresos</th>
+                        <th className="px-3.5 py-2.5 text-right">Gastos</th>
+                        <th className="px-3.5 py-2.5 text-right">Neto</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-100">
+                      {perAccountRows.map((row) => (
+                        <tr key={row.account.id} className="hover:bg-zinc-50/80">
+                          <td className="px-3.5 py-2.5">
+                            <div className="font-bold text-zinc-900">{row.account.bankName} — {row.account.accountName}</div>
+                            <div className="text-[10px] text-zinc-400 font-mono">{row.account.accountNumberMasked}</div>
+                          </td>
+                          <td className="px-3.5 py-2.5 text-center text-zinc-500 font-semibold">{row.txCount}</td>
+                          <td className="px-3.5 py-2.5 text-right font-bold text-emerald-700 font-feature-settings-tnum">
+                            +{formatCurrency(row.income)}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right font-bold text-rose-600 font-feature-settings-tnum">
+                            -{formatCurrency(row.expense)}
+                          </td>
+                          <td className={`px-3.5 py-2.5 text-right font-black font-feature-settings-tnum ${
+                            row.net >= 0 ? 'text-[#0E6A3B]' : 'text-rose-600'
+                          }`}>
+                            {row.net >= 0 ? `+${formatCurrency(row.net)}` : formatCurrency(row.net)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="bg-emerald-50 border-t-2 border-emerald-300 font-black">
+                      <tr>
+                        <td className="px-3.5 py-2.5 text-zinc-900 uppercase text-[11px]">Total Mes</td>
+                        <td className="px-3.5 py-2.5 text-center text-zinc-700">{rawMonthTxs.length}</td>
+                        <td className="px-3.5 py-2.5 text-right text-emerald-800 font-feature-settings-tnum">+{formatCurrency(sumInc)}</td>
+                        <td className="px-3.5 py-2.5 text-right text-rose-700 font-feature-settings-tnum">-{formatCurrency(sumExp)}</td>
+                        <td className={`px-3.5 py-2.5 text-right font-feature-settings-tnum ${
+                          sumNet >= 0 ? 'text-[#0E6A3B]' : 'text-rose-700'
+                        }`}>
+                          {sumNet >= 0 ? `+${formatCurrency(sumNet)}` : formatCurrency(sumNet)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+
+                {/* Duplicados detectados */}
+                {!bMonth && duplicateTxs.length > 0 && (
+                  <div className="border border-amber-300 bg-amber-50/70 rounded-xl p-3.5 space-y-2">
+                    <div className="flex items-center gap-2 text-amber-950 font-black text-xs">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>Posibles movimientos duplicados detectados ({duplicateTxs.length})</span>
+                    </div>
+                    <div className="divide-y divide-amber-200/70">
+                      {duplicateTxs.map((tx) => {
+                        const acc = accountLookup.get(tx.accountId);
+                        return (
+                          <div key={tx.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-bold text-zinc-900 truncate">{tx.title}</div>
+                              <div className="text-[10px] text-zinc-600">
+                                {tx.date} · {acc ? `${acc.bankName} (${acc.accountName})` : tx.accountId}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className={`font-black font-feature-settings-tnum ${
+                                tx.type === 'income' ? 'text-emerald-700' : 'text-rose-600'
+                              }`}>
+                                {tx.type === 'income' ? `+${formatCurrency(tx.amount)}` : `-${formatCurrency(tx.amount)}`}
+                              </span>
+                              {onDeleteTransaction && (
+                                <button
+                                  type="button"
+                                  disabled={isLocked}
+                                  onClick={() => onDeleteTransaction(tx.id)}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 ${
+                                    isLocked
+                                      ? 'bg-zinc-200 text-zinc-400 cursor-not-allowed'
+                                      : 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
+                                  }`}
+                                  title={isLocked ? 'Desblinda el mes arriba para poder eliminar' : 'Eliminar este movimiento duplicado'}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Eliminar</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Movimientos de mayor importe o posible signo invertido */}
+                {!bMonth && largeOrSuspiciousTxs.length > 0 && (
+                  <div className="border border-zinc-200 bg-zinc-50/70 rounded-xl p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black text-xs text-zinc-900">
+                        Movimientos destacados o a revisar en {monthFull} (≥ 5.000 € o signo revisable)
+                      </span>
+                      {isLocked && (
+                        <span className="text-[10px] text-amber-700 font-semibold">
+                          Desblinda el mes arriba para corregir signos
+                        </span>
+                      )}
+                    </div>
+                    <div className="divide-y divide-zinc-200">
+                      {largeOrSuspiciousTxs.map((tx) => {
+                        const acc = accountLookup.get(tx.accountId);
+                        return (
+                          <div key={tx.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-bold text-zinc-900 truncate">{tx.title}</div>
+                              <div className="text-[10px] text-zinc-500">
+                                {tx.date} · {acc ? `${acc.bankName} (${acc.accountName})` : tx.accountId}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className={`font-black font-feature-settings-tnum ${
+                                tx.type === 'income' ? 'text-emerald-700' : 'text-rose-600'
+                              }`}>
+                                {tx.type === 'income' ? `+${formatCurrency(tx.amount)}` : `-${formatCurrency(tx.amount)}`}
+                              </span>
+                              {onUpdateTransaction && (
+                                <button
+                                  type="button"
+                                  disabled={isLocked}
+                                  onClick={() => onUpdateTransaction({
+                                    ...tx,
+                                    type: tx.type === 'income' ? 'expense' : 'income'
+                                  })}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 border ${
+                                    isLocked
+                                      ? 'bg-zinc-100 text-zinc-400 border-zinc-200 cursor-not-allowed'
+                                      : 'bg-white hover:bg-emerald-50 text-[#0E6A3B] border-emerald-300 cursor-pointer'
+                                  }`}
+                                  title={isLocked ? 'Desblinda el mes arriba para cambiar el signo' : 'Cambiar entre Ingreso y Gasto'}
+                                >
+                                  <ArrowLeftRight className="w-3 h-3" />
+                                  <span>{tx.type === 'income' ? 'Pasar a Gasto' : 'Pasar a Ingreso'}</span>
+                                </button>
+                              )}
+                              {onDeleteTransaction && (
+                                <button
+                                  type="button"
+                                  disabled={isLocked}
+                                  onClick={() => onDeleteTransaction(tx.id)}
+                                  className={`p-1.5 rounded-lg border ${
+                                    isLocked
+                                      ? 'bg-zinc-100 text-zinc-400 border-zinc-200 cursor-not-allowed'
+                                      : 'bg-white hover:bg-rose-50 text-rose-600 border-rose-200 cursor-pointer'
+                                  }`}
+                                  title={isLocked ? 'Desblinda el mes arriba para eliminar' : 'Eliminar movimiento'}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );

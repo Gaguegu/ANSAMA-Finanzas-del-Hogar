@@ -59,7 +59,7 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
   // Estado para ajustar saldos de cierre (especialmente cuenta de valores)
   const [isEditingBalances, setIsEditingBalances] = useState<boolean>(false);
   const [tempBalances, setTempBalances] = useState<Record<string, string>>({});
-  const [savingsViewMode, setSavingsViewMode] = useState<'real' | 'gross'>('real');
+  const [savingsViewMode, setSavingsViewMode] = useState<'real' | 'gross'>('gross');
 
   // Extract year and month numbers
   const [yearStr, monthStr] = selectedMonth.split('-');
@@ -250,10 +250,18 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
     setSelectedMonth(target);
   };
 
-  // Filter transactions for selected month
+  // Cuentas vigentes en el mes seleccionado (excluye depósitos/bancos dados de baja desde ese mes o antes)
+  const activeAccountsInMonth = useMemo(() => {
+    return appState.accounts.filter((a) => isAccountActiveInMonth(a, selectedMonth));
+  }, [appState.accounts, selectedMonth]);
+
+  // Filter transactions for selected month (solo cuentas vigentes en este mes para cuadrar al céntimo con el desglose)
   const monthTransactions = useMemo(() => {
-    return appState.transactions.filter((tx) => tx.date.startsWith(selectedMonth));
-  }, [appState.transactions, selectedMonth]);
+    const activeIds = new Set(activeAccountsInMonth.map((a) => a.id));
+    return appState.transactions.filter(
+      (tx) => tx.date.startsWith(selectedMonth) && activeIds.has(tx.accountId)
+    );
+  }, [appState.transactions, selectedMonth, activeAccountsInMonth]);
 
   const monthBenchmark = useMemo(() => {
     const y = parseInt(selectedMonth.split('-')[0], 10);
@@ -271,7 +279,7 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
       }
       return monthBenchmark.income;
     }
-    if (monthTransactions.length === 0 && currentClosure.isClosed && currentClosure.auditedIncome !== undefined && savingsViewMode === 'real') {
+    if (monthTransactions.length === 0 && currentClosure.isClosed && currentClosure.auditedIncome !== undefined) {
       return currentClosure.auditedIncome;
     }
     return monthTransactions
@@ -286,7 +294,7 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
       }
       return monthBenchmark.expense;
     }
-    if (monthTransactions.length === 0 && currentClosure.isClosed && currentClosure.auditedExpense !== undefined && savingsViewMode === 'real') {
+    if (monthTransactions.length === 0 && currentClosure.isClosed && currentClosure.auditedExpense !== undefined) {
       return currentClosure.auditedExpense;
     }
     return monthTransactions
@@ -311,11 +319,6 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
   }, [monthIncome, monthExpense, monthBenchmark, currentClosure]);
 
   const savingsRate = monthIncome > 0 ? Math.round((monthNet / monthIncome) * 100) : 0;
-
-  // Cuentas vigentes en el mes seleccionado (excluye depósitos/bancos dados de baja desde ese mes o antes)
-  const activeAccountsInMonth = useMemo(() => {
-    return appState.accounts.filter((a) => isAccountActiveInMonth(a, selectedMonth));
-  }, [appState.accounts, selectedMonth]);
 
   // Breakdown dinámico por entidad bancaria real para este mes
   const bankBreakdowns = useMemo(() => {
@@ -833,9 +836,9 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
               Perspectiva de Beneficios & Ahorro de {capitalizedMonth}
             </span>
             <span className="text-[11px] text-zinc-500 block">
-              {savingsViewMode === 'real'
-                ? 'Ahorro Familiar Real (excluye traspasos internos de capital y vencimientos de depósitos, coincide con tu Excel)'
-                : 'Flujo Bruto de Cuentas (suma todas las entradas y salidas de los extractos bancarios de este mes)'}
+              {savingsViewMode === 'gross'
+                ? 'Flujo Bruto de Cuentas (coincide con tu Excel TOTAL y Movimientos; suma todas las entradas y salidas de cada banco)'
+                : 'Ahorro Familiar Real (en meses posteriores a septiembre excluye traspasos internos de capital y vencimientos de depósitos)'}
             </span>
           </div>
         </div>
@@ -843,29 +846,29 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
         <div className="inline-flex bg-zinc-100 p-1 rounded-xl border border-zinc-200 text-xs shadow-2xs shrink-0 self-start md:self-auto">
           <button
             type="button"
-            onClick={() => setSavingsViewMode('real')}
-            className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-              savingsViewMode === 'real'
-                ? 'bg-[#0E6A3B] text-white shadow-xs'
-                : 'text-zinc-600 hover:text-zinc-900'
-            }`}
-            title="Ahorro familiar real limpio (excluye traspasos internos y depósitos devueltos)"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>💎 Ahorro Familiar Real</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setSavingsViewMode('gross')}
             className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
               savingsViewMode === 'gross'
-                ? 'bg-zinc-800 text-white shadow-xs'
+                ? 'bg-[#0E6A3B] text-white shadow-xs'
                 : 'text-zinc-600 hover:text-zinc-900'
             }`}
-            title="Ver la suma bruta de entradas y salidas de todos los extractos bancarios"
+            title="Criterio idéntico a tu Excel TOTAL y a Movimientos (suma todas las entradas y salidas reales)"
           >
             <Building2 className="w-3.5 h-3.5" />
             <span>🏦 Flujo Bruto de Cuentas</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSavingsViewMode('real')}
+            className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+              savingsViewMode === 'real'
+                ? 'bg-zinc-800 text-white shadow-xs'
+                : 'text-zinc-600 hover:text-zinc-900'
+            }`}
+            title="Ahorro familiar real limpio (excluye traspasos internos y depósitos devueltos en meses posteriores a septiembre)"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>💎 Ahorro Familiar Real</span>
           </button>
         </div>
       </div>
