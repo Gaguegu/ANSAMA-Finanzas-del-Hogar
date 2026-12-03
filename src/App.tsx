@@ -63,19 +63,13 @@ export default function App() {
     return getLatestLockedMonth(loaded.monthlyClosures);
   });
 
-  // Al entrar o cambiar a cada pantalla (Patrimonio, Bancos, Gastos, Cierre Mensual),
-  // situar automáticamente la vista en el último mes blindado contablemente
+  // Al entrar o cambiar de pantalla (Patrimonio, Bancos, Gastos, Cierre Mensual),
+  // situar automáticamente la vista en el último mes blindado contablemente.
+  // Mientras el usuario trabaje dentro de la misma pantalla, se respeta siempre el mes que está editando.
   useEffect(() => {
     const latestLocked = getLatestLockedMonth(appState.monthlyClosures);
     setPatrimonioMonth(latestLocked);
   }, [activeTab]);
-
-  // Si cambia el estado de blindajes en monthlyClosures (ej. se cierra y blinda un nuevo mes),
-  // actualizar inmediatamente al último mes blindado
-  useEffect(() => {
-    const latestLocked = getLatestLockedMonth(appState.monthlyClosures);
-    setPatrimonioMonth(latestLocked);
-  }, [appState.monthlyClosures]);
 
   // Detectar si el selector superior de Patrimonio/Bancos salió de la pantalla al hacer scroll
   const [isPeriodSelectorHidden, setIsPeriodSelectorHidden] = useState<boolean>(false);
