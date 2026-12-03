@@ -1167,6 +1167,232 @@ export function cleanAndRestoreBackup(parsed: any): AppState {
   return normalized;
 }
 
+export interface BalancesOnlyBackupPreview {
+  rawBackupData: any;
+  matchedAccountsCount: number;
+  closuresCount: number;
+  earliestMonth: string | null;
+  latestMonth: string | null;
+}
+
+function normalizeMatchText(val?: string): string {
+  return (val || '').toLowerCase().replace(/\s+/g, '').trim();
+}
+
+function findMatchingBackupAccount(
+  acc: BankAccount,
+  backupAccounts: BankAccount[]
+): BankAccount | undefined {
+  const byId = backupAccounts.find((b) => b.id === acc.id);
+  if (byId) return byId;
+
+  const accIban = normalizeMatchText(acc.iban);
+  if (accIban && accIban.length >= 10 && !accIban.includes('••••')) {
+    const byIban = backupAccounts.find((b) => normalizeMatchText(b.iban) === accIban);
+    if (byIban) return byIban;
+  }
+
+  const accMask = normalizeMatchText(acc.accountNumberMasked);
+  if (accMask) {
+    const byMask = backupAccounts.find(
+      (b) => b.bankId === acc.bankId && normalizeMatchText(b.accountNumberMasked) === accMask
+    );
+    if (byMask) return byMask;
+  }
+
+  const accName = normalizeMatchText(acc.accountName);
+  if (accName) {
+    return backupAccounts.find(
+      (b) => b.bankId === acc.bankId && normalizeMatchText(b.accountName) === accName
+    );
+  }
+
+  return undefined;
+}
+
+export function previewBankBalancesFromBackup(
+  currentState: AppState,
+  parsed: any
+): BalancesOnlyBackupPreview {
+  if (!parsed) {
+    throw new Error('El archivo no contiene un formato de datos válido.');
+  }
+  const raw = parsed.state || parsed;
+  const backupAccounts: BankAccount[] = Array.isArray(raw.accounts)
+    ? raw.accounts.filter((a: BankAccount) => a && a.type !== 'credit' && a.id !== 'acc-bbva-tarjeta')
+    : [];
+  const backupClosures: MonthClosure[] = Array.isArray(raw.monthlyClosures)
+    ? raw.monthlyClosures.filter((c: MonthClosure) => c && typeof c.month === 'string' && c.month.length >= 7)
+    : [];
+
+  if (backupAccounts.length === 0 && backupClosures.length === 0) {
+    throw new Error('La copia no contiene cuentas bancarias ni cierres mensuales válidos.');
+  }
+
+  const matchedAccountsCount = currentState.accounts.filter((acc) =>
+    Boolean(findMatchingBackupAccount(acc, backupAccounts))
+  ).length;
+
+  const sortedMonths = backupClosures
+    .map((c) => c.month)
+    .sort((a, b) => a.localeCompare(b));
+
+  return {
+    rawBackupData: raw,
+    matchedAccountsCount,
+    closuresCount: backupClosures.length,
+    earliestMonth: sortedMonths.length > 0 ? sortedMonths[0] : null,
+    latestMonth: sortedMonths.length > 0 ? sortedMonths[sortedMonths.length - 1] : null
+  };
+}
+
+/**
+ * Restaura ÚNICAMENTE los saldos bancarios (saldos de cuentas y cierres mensuales)
+ * desde una copia de seguridad, manteniendo 100% intactos los movimientos (transactions),
+ * rendimientos (yieldRecords), categorías y configuración de seguridad actuales.
+ */
+export function restoreBankBalancesOnlyFromBackup(
+  currentState: AppState,
+  parsed: any
+): {
+  newState: AppState;
+  updatedAccountsCount: number;
+  restoredClosuresCount: number;
+  latestMonth: string | null;
+} {
+  if (!parsed) {
+    throw new Error('El archivo no contiene un formato de datos válido.');
+  }
+
+  const raw = parsed.state || parsed;
+  const backupAccounts: BankAccount[] = Array.isArray(raw.accounts)
+    ? raw.accounts.filter((a: BankAccount) => a && a.type !== 'credit' && a.id !== 'acc-bbva-tarjeta')
+    : [];
+  const backupClosures: MonthClosure[] = Array.isArray(raw.monthlyClosures)
+    ? raw.monthlyClosures.filter((c: MonthClosure) => c && typeof c.month === 'string' && c.month.length >= 7)
+    : [];
+
+  if (backupAccounts.length === 0 && backupClosures.length === 0) {
+    throw new Error('La copia no contiene saldos ni cierres bancarios para restaurar.');
+  }
+
+  let updatedAccountsCount = 0;
+  const matchedBackupIdToCurrentId = new Map<string, string>();
+  const matchedAccountsMap = new Map<string, BankAccount>();
+
+  const updatedAccounts: BankAccount[] = currentState.accounts.map((acc) => {
+    const match = findMatchingBackupAccount(acc, backupAccounts);
+    if (!match) return acc;
+
+    updatedAccountsCount++;
+    matchedBackupIdToCurrentId.set(match.id, acc.id);
+    matchedAccountsMap.set(acc.id, match);
+
+    const restoredBalance = typeof match.balance === 'number' && !isNaN(match.balance)
+      ? Math.round(match.balance * 100) / 100
+      : acc.balance;
+
+    return {
+      ...acc,
+      balance: restoredBalance,
+      balanceDate: match.balanceDate || acc.balanceDate,
+      lastSynced: match.lastSynced || acc.lastSynced
+    };
+  });
+
+  // Fusionar cierres mensuales: preservar cierres posteriores (ej. noviembre) y restaurar
+  // exactamente los saldos auditados de todos los meses presentes en la copia de seguridad.
+  const closuresMap = new Map<string, MonthClosure>();
+  for (const existing of currentState.monthlyClosures || []) {
+    if (existing && existing.month) {
+      closuresMap.set(existing.month, {
+        ...existing,
+        auditedBalances: existing.auditedBalances ? { ...existing.auditedBalances } : undefined
+      });
+    }
+  }
+
+  const backupMonthsSet = new Set<string>();
+  let restoredClosuresCount = 0;
+
+  for (const bClosure of backupClosures) {
+    const mKey = bClosure.month;
+    backupMonthsSet.add(mKey);
+    restoredClosuresCount++;
+
+    const existing = closuresMap.get(mKey);
+    const mergedAuditedBalances: Record<string, number> = {
+      ...(existing?.auditedBalances || {})
+    };
+
+    if (bClosure.auditedBalances && typeof bClosure.auditedBalances === 'object') {
+      for (const [bAccId, bVal] of Object.entries(bClosure.auditedBalances)) {
+        if (bAccId === 'acc-bbva-tarjeta') continue;
+        const numVal = Number(bVal);
+        if (isNaN(numVal)) continue;
+        const targetId = matchedBackupIdToCurrentId.get(bAccId) || bAccId;
+        mergedAuditedBalances[targetId] = Math.round(numVal * 100) / 100;
+      }
+    }
+
+    closuresMap.set(mKey, {
+      ...(existing || {}),
+      ...bClosure,
+      auditedBalances: mergedAuditedBalances,
+      auditedByBank: bClosure.auditedByBank || existing?.auditedByBank
+    });
+  }
+
+  // Si alguna cuenta en la copia tenía balanceDate de un mes (ej. 2026-10) que aún no estaba
+  // en backupClosures, pero en el estado actual sí existe ese mes (por ajustes posteriores),
+  // actualizar también su saldo en ese mes con el de la copia.
+  for (const [accId, matchAcc] of matchedAccountsMap.entries()) {
+    const bMonth = matchAcc.balanceDate && matchAcc.balanceDate.length >= 7
+      ? matchAcc.balanceDate.substring(0, 7)
+      : '';
+    if (!bMonth || backupMonthsSet.has(bMonth)) continue;
+
+    const existingClosure = closuresMap.get(bMonth);
+    if (existingClosure && typeof matchAcc.balance === 'number' && !isNaN(matchAcc.balance)) {
+      closuresMap.set(bMonth, {
+        ...existingClosure,
+        auditedBalances: {
+          ...(existingClosure.auditedBalances || {}),
+          [accId]: Math.round(matchAcc.balance * 100) / 100
+        }
+      });
+    }
+  }
+
+  const mergedClosures = Array.from(closuresMap.values()).sort((a, b) =>
+    a.month.localeCompare(b.month)
+  );
+
+  // Asegurar metadatos/blindaje de cierres históricos sin sobrescribir los saldos recién restaurados
+  const finalClosures = ensureAuditedClosures({
+    ...currentState,
+    accounts: updatedAccounts,
+    monthlyClosures: mergedClosures
+  });
+
+  // IMPORTANTE: Nunca tocar transactions, yieldRecords, categories ni security
+  const newState: AppState = {
+    ...currentState,
+    accounts: updatedAccounts,
+    monthlyClosures: finalClosures
+  };
+
+  saveAppState(newState);
+
+  const sortedBackupMonths = Array.from(backupMonthsSet).sort((a, b) => a.localeCompare(b));
+  return {
+    newState,
+    updatedAccountsCount,
+    restoredClosuresCount,
+    latestMonth: sortedBackupMonths.length > 0 ? sortedBackupMonths[sortedBackupMonths.length - 1] : null
+  };
+}
+
 export function resetToZero(
   currentState?: AppState, 
   clearAccountsMode: 'keep' | 'clearDemo' | 'clearAll' = 'clearDemo'

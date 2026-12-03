@@ -16,10 +16,19 @@ import {
   Eye,
   EyeOff,
   ShieldAlert,
-  FileKey
+  FileKey,
+  Landmark
 } from 'lucide-react';
 import { AppState } from '../types';
-import { saveAppState, resetToDefaults, resetToZero, cleanAndRestoreBackup } from '../utils/storage';
+import {
+  saveAppState,
+  resetToDefaults,
+  resetToZero,
+  cleanAndRestoreBackup,
+  previewBankBalancesFromBackup,
+  restoreBankBalancesOnlyFromBackup,
+  BalancesOnlyBackupPreview
+} from '../utils/storage';
 import { encryptData, decryptData, hashPassword } from '../utils/crypto';
 import { APP_VERSION } from '../version';
 
@@ -47,6 +56,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRestoreAuditedClosures
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const balancesFileInputRef = useRef<HTMLInputElement>(null);
   const [showConfirmZero, setShowConfirmZero] = useState(false);
   const [showSuccessToast, setShowSuccessToast] = useState<string | null>(null);
 
@@ -60,6 +70,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Decryption modal state for imported encrypted files
   const [pendingEncryptedContent, setPendingEncryptedContent] = useState<string | null>(null);
+  const [importMode, setImportMode] = useState<'full' | 'balances_only'>('full');
+  const [pendingBalancesPreview, setPendingBalancesPreview] = useState<BalancesOnlyBackupPreview | null>(null);
   const [importPasswordInput, setImportPasswordInput] = useState('');
   const [importPasswordError, setImportPasswordError] = useState<string | null>(null);
   const [generalImportError, setGeneralImportError] = useState<string | null>(null);
@@ -140,11 +152,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   // Handle file selection (handles both plain .json and encrypted .ansama / .json)
-  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const processBackupSelection = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    mode: 'full' | 'balances_only'
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     setGeneralImportError(null);
+    setPendingBalancesPreview(null);
+    setImportMode(mode);
+
     const reader = new FileReader();
     reader.onload = async (event) => {
       const content = event.target?.result as string;
@@ -160,15 +178,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         // Standard unencrypted JSON backup
         const data = parsed.state || parsed;
-        if (data && (Array.isArray(data.accounts) || Array.isArray(data.transactions))) {
-          const cleaned = cleanAndRestoreBackup(data);
-          onStateUpdated(cleaned);
-          setGeneralImportError(null);
-          setShowSuccessToast('Copia de seguridad restaurada correctamente con éxito.');
-          setTimeout(() => {
-            setShowSuccessToast(null);
-            onClose();
-          }, 1400);
+        if (data && (Array.isArray(data.accounts) || Array.isArray(data.transactions) || Array.isArray(data.monthlyClosures))) {
+          if (mode === 'balances_only') {
+            const preview = previewBankBalancesFromBackup(appState, data);
+            setPendingBalancesPreview(preview);
+            setGeneralImportError(null);
+          } else {
+            const cleaned = cleanAndRestoreBackup(data);
+            onStateUpdated(cleaned);
+            setGeneralImportError(null);
+            setShowSuccessToast('Copia de seguridad restaurada correctamente con éxito.');
+            setTimeout(() => {
+              setShowSuccessToast(null);
+              onClose();
+            }, 1400);
+          }
         } else {
           setGeneralImportError('El archivo no contiene un formato reconocido de copia de seguridad (cuentas o movimientos).');
         }
@@ -177,8 +201,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
     };
     reader.readAsText(file);
-    // Reset file input
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    e.target.value = '';
   };
 
   // Confirm Decrypt of Imported File
@@ -196,17 +219,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const parsed = JSON.parse(decryptedJsonStr);
       const data = parsed.state || parsed;
 
-      if (data && (Array.isArray(data.accounts) || Array.isArray(data.transactions))) {
-        const cleaned = cleanAndRestoreBackup(data);
-        onStateUpdated(cleaned);
-        setPendingEncryptedContent(null);
-        setImportPasswordInput('');
-        setGeneralImportError(null);
-        setShowSuccessToast('¡Copia descifrada y restaurada correctamente con éxito!');
-        setTimeout(() => {
-          setShowSuccessToast(null);
-          onClose();
-        }, 1500);
+      if (data && (Array.isArray(data.accounts) || Array.isArray(data.transactions) || Array.isArray(data.monthlyClosures))) {
+        if (importMode === 'balances_only') {
+          const preview = previewBankBalancesFromBackup(appState, data);
+          setPendingEncryptedContent(null);
+          setImportPasswordInput('');
+          setPendingBalancesPreview(preview);
+          setGeneralImportError(null);
+        } else {
+          const cleaned = cleanAndRestoreBackup(data);
+          onStateUpdated(cleaned);
+          setPendingEncryptedContent(null);
+          setImportPasswordInput('');
+          setGeneralImportError(null);
+          setShowSuccessToast('¡Copia descifrada y restaurada correctamente con éxito!');
+          setTimeout(() => {
+            setShowSuccessToast(null);
+            onClose();
+          }, 1500);
+        }
       } else {
         setImportPasswordError('El contenido descifrado no tiene el formato esperado.');
       }
@@ -214,6 +245,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setImportPasswordError('Contraseña incorrecta. No se pudo descifrar la copia.');
     } finally {
       setIsDecrypting(false);
+    }
+  };
+
+  const handleConfirmRestoreBalancesOnly = () => {
+    if (!pendingBalancesPreview) return;
+    try {
+      const { newState, updatedAccountsCount, restoredClosuresCount } = restoreBankBalancesOnlyFromBackup(
+        appState,
+        pendingBalancesPreview.rawBackupData
+      );
+      onStateUpdated(newState);
+      setPendingBalancesPreview(null);
+      setGeneralImportError(null);
+      setShowSuccessToast(
+        `Saldos recuperados (${updatedAccountsCount} cuentas y ${restoredClosuresCount} cierres). Tus movimientos siguen intactos.`
+      );
+      setTimeout(() => {
+        setShowSuccessToast(null);
+        onClose();
+      }, 1800);
+    } catch (err: any) {
+      setGeneralImportError(err?.message || 'No se pudieron restaurar los saldos desde la copia.');
+      setPendingBalancesPreview(null);
     }
   };
 
@@ -553,7 +607,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <input
                 type="file"
                 ref={fileInputRef}
-                onChange={handleImportFile}
+                onChange={(e) => processBackupSelection(e, 'full')}
+                accept=".json,.ansama"
+                className="hidden"
+              />
+            </div>
+
+            {/* Dedicated Button: Adjust / Restore Bank Balances ONLY without touching transactions */}
+            <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-300/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Landmark className="w-4 h-4 text-[#0E6A3B]" />
+                  <span className="text-xs font-bold text-emerald-950">Ajuste de Saldos desde Copia (Solo Bancos)</span>
+                </div>
+                <p className="text-[11px] text-emerald-900/80 leading-relaxed">
+                  Recupera únicamente los saldos y cierres de tus bancos desde una copia anterior (`.json` o `.ansama`) <strong>sin tocar ni un solo movimiento</strong> actual.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => balancesFileInputRef.current?.click()}
+                className="px-3 py-2 text-xs font-bold text-white bg-[#0E6A3B] hover:bg-[#0a522d] rounded-xl shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 shrink-0 active:scale-95"
+              >
+                <Landmark className="w-3.5 h-3.5" />
+                Solo Saldos Bancos
+              </button>
+              <input
+                type="file"
+                ref={balancesFileInputRef}
+                onChange={(e) => processBackupSelection(e, 'balances_only')}
                 accept=".json,.ansama"
                 className="hidden"
               />
@@ -656,10 +738,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="p-4 rounded-xl bg-zinc-900 border border-amber-500/50 text-white space-y-3 animate-in fade-in">
               <div className="flex items-center gap-2 text-amber-400 font-bold text-xs">
                 <KeyRound className="w-4 h-4" />
-                <span>Archivo Protegido con Contraseña</span>
+                <span>
+                  {importMode === 'balances_only'
+                    ? 'Archivo Protegido — Solo Saldos de Bancos'
+                    : 'Archivo Protegido con Contraseña'}
+                </span>
               </div>
               <p className="text-[11px] text-zinc-300 leading-relaxed">
-                Esta copia de seguridad contiene datos cifrados. Introduce la contraseña con la que fue generada para descifrarla y restaurar tus cuentas:
+                {importMode === 'balances_only'
+                  ? 'Introduce la contraseña de la copia para leer únicamente los saldos y cierres bancarios. Tus movimientos actuales NO se tocarán.'
+                  : 'Esta copia de seguridad contiene datos cifrados. Introduce la contraseña con la que fue generada para descifrarla y restaurar tus cuentas:'}
               </p>
 
               {importPasswordError && (
@@ -711,7 +799,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="px-3 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  {isDecrypting ? 'Descifrando...' : 'Descifrar y Restaurar'}
+                  {isDecrypting
+                    ? 'Descifrando...'
+                    : importMode === 'balances_only'
+                      ? 'Descifrar y Revisar Saldos'
+                      : 'Descifrar y Restaurar'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Confirmation preview card when restoring bank balances only */}
+          {pendingBalancesPreview && (
+            <div className="p-4 rounded-xl bg-emerald-950 border border-emerald-500/60 text-white space-y-3 animate-in fade-in">
+              <div className="flex items-center gap-2 text-emerald-300 font-bold text-xs">
+                <Landmark className="w-4 h-4" />
+                <span>Confirmar Recuperación Solo de Saldos Bancarios</span>
+              </div>
+              <div className="text-[11px] text-emerald-100/90 space-y-1 leading-relaxed bg-emerald-900/50 rounded-lg p-3 border border-emerald-700/50">
+                <div>
+                  • Cuentas bancarias coincidentes a recuperar:{' '}
+                  <strong className="text-white">{pendingBalancesPreview.matchedAccountsCount} cuentas</strong>
+                </div>
+                <div>
+                  • Cierres mensuales detectados en la copia:{' '}
+                  <strong className="text-white">
+                    {pendingBalancesPreview.closuresCount} meses
+                    {pendingBalancesPreview.earliestMonth && pendingBalancesPreview.latestMonth
+                      ? ` (${pendingBalancesPreview.earliestMonth} a ${pendingBalancesPreview.latestMonth})`
+                      : ''}
+                  </strong>
+                </div>
+                <div>
+                  • Movimientos actuales protegidos:{' '}
+                  <strong className="text-emerald-300">
+                    {appState.transactions.length} movimientos (NO se modificarán)
+                  </strong>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingBalancesPreview(null)}
+                  className="px-3 py-1.5 text-xs text-emerald-200 hover:bg-emerald-900 rounded-lg transition-colors cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmRestoreBalancesOnly}
+                  className="px-3 py-1.5 text-xs font-bold bg-[#0E6A3B] hover:bg-emerald-700 text-white rounded-lg border border-emerald-400/50 transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Aplicar Solo Saldos
                 </button>
               </div>
             </div>
