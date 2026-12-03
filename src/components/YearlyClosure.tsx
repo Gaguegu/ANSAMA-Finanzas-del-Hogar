@@ -245,20 +245,18 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         }, 0);
         monthlyBalances.push(Math.round(auditedSum * 100) / 100);
 
-        let inc = txsInMonth
-          .filter((t) => t.type === 'income' && (savingsViewMode === 'gross' || !isCapitalTransfer(t)))
-          .reduce((sum, t) => sum + t.amount, 0);
-        let exp = txsInMonth
-          .filter((t) => t.type === 'expense' && (savingsViewMode === 'gross' || !isCapitalTransfer(t)))
-          .reduce((sum, t) => sum + t.amount, 0);
+        let inc = grossInc;
+        let exp = grossExp;
 
         if (closure.auditedByBank) {
           let bInc = 0;
           let bExp = 0;
           let hasBankData = false;
+          const seenKeys = new Set<string>();
           for (const a of accounts) {
             const key = matchAccountToBenchmarkKey(a);
-            if (key && closure.auditedByBank[key]) {
+            if (key && !seenKeys.has(key) && closure.auditedByBank[key]) {
+              seenKeys.add(key);
               bInc += closure.auditedByBank[key].income;
               bExp += closure.auditedByBank[key].expense;
               hasBankData = true;
@@ -277,7 +275,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       }
 
       // 2. PRIORIDAD SECUNDARIA: Si no hay cierre de usuario pero el ejercicio tiene benchmark histórico con saldo real
-      if (savingsViewMode === 'real' && currentBenchmark) {
+      if (currentBenchmark) {
         const benchMonth = currentBenchmark.months.find((bm) => bm.monthIndex === m);
         if (benchMonth) {
           let bInc = 0;
@@ -286,11 +284,13 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
           let bBal = 0;
           let hasMatched = false;
           let hasRealBenchmarkBalance = false;
+          const seenKeys = new Set<string>();
 
           for (const a of accounts) {
             if (!isAccountActiveInMonth(a, monthKey)) continue;
             const key = matchAccountToBenchmarkKey(a);
-            if (key && benchMonth.byBank[key]) {
+            if (key && !seenKeys.has(key) && benchMonth.byBank[key]) {
+              seenKeys.add(key);
               bInc += benchMonth.byBank[key].income;
               bExp += benchMonth.byBank[key].expense;
               bNet += benchMonth.byBank[key].net;
@@ -312,13 +312,9 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         }
       }
 
-      // 3. CÁLCULO DINÁMICO: Basado en los movimientos reales y saldo actual
-      const inc = txsInMonth
-        .filter((t) => t.type === 'income' && (savingsViewMode === 'gross' || !isCapitalTransfer(t)))
-        .reduce((sum, t) => sum + t.amount, 0);
-      const exp = txsInMonth
-        .filter((t) => t.type === 'expense' && (savingsViewMode === 'gross' || !isCapitalTransfer(t)))
-        .reduce((sum, t) => sum + t.amount, 0);
+      // 3. CÁLCULO DINÁMICO: Basado en todos los movimientos reales de la cuenta/entidad
+      const inc = grossInc;
+      const exp = grossExp;
 
       monthlyIncomes.push(Math.round(inc * 100) / 100);
       monthlyExpenses.push(Math.round(exp * 100) / 100);
@@ -537,7 +533,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         ...entityStats
       };
     });
-  }, [activeAccountsInYear, appState.transactions, appState.monthlyClosures, selectedYear, viewGrouping]);
+  }, [activeAccountsInYear, appState.transactions, appState.monthlyClosures, selectedYear, viewGrouping, currentBenchmark]);
 
   // Toggle all entities expanded
   const areAllExpanded = useMemo(() => {
@@ -638,15 +634,40 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
     );
   };
 
-  // Monthly cashflow: Real Income vs Real Expense per month for the year
+  // Monthly cashflow: Consolidated Income vs Expense per month for the year
   const monthlyCashflow = useMemo(() => {
     return MONTH_NAMES_SHORT.map((name, idx) => {
       const monthNum = String(idx + 1).padStart(2, '0');
       const prefix = `${selectedYear}-${monthNum}`;
-
-      // 1. Si el mes está oficialmente cerrado por el usuario en la aplicación:
       const closure = appState.monthlyClosures?.find((c) => c.month === prefix);
-      if (closure?.isClosed && closure.auditedIncome !== undefined && closure.auditedExpense !== undefined) {
+      const bMonth = currentBenchmark?.months.find((m) => m.monthIndex === idx);
+
+      // 1. Meses oficiales del benchmark (2025 completo y 2026 Ene-Sep): usar cierre oficial / benchmark en ambas perspectivas
+      if (bMonth) {
+        if (closure?.isClosed && closure.auditedIncome !== undefined && closure.auditedExpense !== undefined) {
+          return {
+            month: name,
+            fullMonth: MONTH_NAMES_FULL[idx],
+            income: closure.auditedIncome,
+            expense: closure.auditedExpense,
+            net: closure.auditedNet ?? (closure.auditedIncome - closure.auditedExpense),
+            hasActivity: true
+          };
+        }
+        return {
+          month: bMonth.monthName,
+          fullMonth: bMonth.fullMonthName,
+          income: bMonth.income,
+          expense: bMonth.expense,
+          net: bMonth.net,
+          hasActivity: true
+        };
+      }
+
+      // 2. Meses posteriores al benchmark (ej: Oct, Nov, Dic 2026 o años futuros):
+      // Calcular siempre en vivo desde las transacciones reales según la perspectiva elegida ('real' vs 'gross')
+      const txs = yearTransactions.filter((t) => t.date.startsWith(prefix));
+      if (txs.length === 0 && closure?.isClosed && closure.auditedIncome !== undefined && closure.auditedExpense !== undefined && savingsViewMode === 'real') {
         return {
           month: name,
           fullMonth: MONTH_NAMES_FULL[idx],
@@ -657,24 +678,6 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         };
       }
 
-      // 2. Si el mes está en el benchmark auditado y estamos en modo 'real'
-      if (currentBenchmark && savingsViewMode === 'real') {
-        const bMonth = currentBenchmark.months.find((m) => m.monthIndex === idx);
-        if (bMonth) {
-          return {
-            month: bMonth.monthName,
-            fullMonth: bMonth.fullMonthName,
-            income: bMonth.income,
-            expense: bMonth.expense,
-            net: bMonth.net,
-            hasActivity: true
-          };
-        }
-      }
-
-      // Si no está en el benchmark (ej: Septiembre 2026 cerrado/en curso) o estamos en modo 'gross',
-      // se calcula a partir de las transacciones reales registradas en la app
-      const txs = yearTransactions.filter((t) => t.date.startsWith(prefix));
       const income = txs
         .filter((t) => t.type === 'income' && (savingsViewMode === 'gross' || !isCapitalTransfer(t)))
         .reduce((sum, t) => sum + t.amount, 0);
@@ -710,13 +713,14 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
 
   const yearSavingsRate = totalYearIncome > 0 ? Math.round((totalYearNet / totalYearIncome) * 100) : 0;
 
-  // Cashflow desglosado para cada una de las cuentas individuales
+  // Cashflow desglosado para cada una de las cuentas individuales:
+  // En cada cuenta individual se muestran TODAS sus entradas y salidas reales (coincidiendo con Movimientos y con Ene-Sep del Excel)
   const allAccountsMonthlyCashflow = useMemo(() => {
     return activeAccountsInYear.map((acc) => {
       const benchKey = matchAccountToBenchmarkKey(acc);
 
       const months = MONTH_NAMES_SHORT.map((name, idx) => {
-        if (currentBenchmark && savingsViewMode === 'real' && benchKey) {
+        if (currentBenchmark && benchKey) {
           const bMonth = currentBenchmark.months.find((m) => m.monthIndex === idx);
           const bData = bMonth?.byBank[benchKey];
           if (bData) {
@@ -735,10 +739,10 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         const prefix = `${selectedYear}-${monthNum}`;
         const txs = yearTransactions.filter((t) => t.accountId === acc.id && t.date.startsWith(prefix));
         const income = txs
-          .filter((t) => t.type === 'income' && (savingsViewMode === 'gross' || !isCapitalTransfer(t)))
+          .filter((t) => t.type === 'income')
           .reduce((sum, t) => sum + t.amount, 0);
         const expense = txs
-          .filter((t) => t.type === 'expense' && (savingsViewMode === 'gross' || !isCapitalTransfer(t)))
+          .filter((t) => t.type === 'expense')
           .reduce((sum, t) => sum + t.amount, 0);
         const net = income - expense;
         return {
@@ -764,7 +768,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
         hasYearActivity: months.some((m) => m.hasActivity)
       };
     });
-  }, [activeAccountsInYear, yearTransactions, selectedYear, savingsViewMode, currentBenchmark]);
+  }, [activeAccountsInYear, yearTransactions, selectedYear, currentBenchmark]);
 
   // Datos activos del flujo según el filtro seleccionado
   const activeCashflowData = useMemo(() => {
@@ -772,7 +776,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       return {
         title: 'Hogar Consolidado (Todas las Cuentas)',
         subtitle: savingsViewMode === 'real'
-          ? 'Flujo de ahorro familiar real neto (excluye traspasos internos de capital)'
+          ? 'Flujo de ahorro familiar real neto (en meses posteriores a septiembre excluye traspasos entre cuentas propias)'
           : 'Flujo bruto de tesorería de todas las cuentas',
         bankColor: '#0E6A3B',
         months: monthlyCashflow,
@@ -790,81 +794,53 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       const bankName = bankAccs[0]?.bankName || bankKey.toUpperCase();
       const bankColor = bankAccs[0]?.color || '#004481';
 
-      if (currentBenchmark && savingsViewMode === 'real') {
-        const months = MONTH_NAMES_SHORT.map((name, idx) => {
-          const bMonth = currentBenchmark.months.find((m) => m.monthIndex === idx);
-          if (!bMonth) {
-            const monthNum = String(idx + 1).padStart(2, '0');
-            const prefix = `${selectedYear}-${monthNum}`;
-            const txs = yearTransactions.filter(
-              (t) => bankAccs.some((a) => a.id === t.accountId) && t.date.startsWith(prefix)
-            );
-            const inc = txs
-              .filter((t) => t.type === 'income' && !isCapitalTransfer(t))
-              .reduce((s, t) => s + t.amount, 0);
-            const exp = txs
-              .filter((t) => t.type === 'expense' && !isCapitalTransfer(t))
-              .reduce((s, t) => s + t.amount, 0);
-            return {
-              month: name,
-              fullMonth: MONTH_NAMES_FULL[idx],
-              income: Math.round(inc * 100) / 100,
-              expense: Math.round(exp * 100) / 100,
-              net: Math.round((inc - exp) * 100) / 100,
-              hasActivity: txs.length > 0
-            };
-          }
+      const months = MONTH_NAMES_SHORT.map((name, idx) => {
+        const bMonth = currentBenchmark?.months.find((m) => m.monthIndex === idx);
+        if (bMonth) {
           let bInc = 0;
           let bExp = 0;
           let bNet = 0;
+          let hasMatched = false;
+          const seenKeys = new Set<string>();
           for (const acc of bankAccs) {
             const key = matchAccountToBenchmarkKey(acc);
-            if (key && bMonth.byBank[key]) {
+            if (key && !seenKeys.has(key) && bMonth.byBank[key]) {
+              seenKeys.add(key);
               bInc += bMonth.byBank[key].income;
               bExp += bMonth.byBank[key].expense;
               bNet += bMonth.byBank[key].net;
+              hasMatched = true;
             }
           }
-          return {
-            month: bMonth.monthName,
-            fullMonth: bMonth.fullMonthName,
-            income: Math.round(bInc * 100) / 100,
-            expense: Math.round(bExp * 100) / 100,
-            net: Math.round(bNet * 100) / 100,
-            hasActivity: true
-          };
-        });
-        const yearIncome = Math.round(months.reduce((s, m) => s + m.income, 0) * 100) / 100;
-        const yearExpense = Math.round(months.reduce((s, m) => s + m.expense, 0) * 100) / 100;
-        return {
-          title: `Banco: ${bankName}`,
-          subtitle: `Cierre anual de ${bankName}`,
-          bankColor,
-          months,
-          yearIncome,
-          yearExpense,
-          yearNet: Math.round((yearIncome - yearExpense) * 100) / 100
-        };
-      }
+          if (hasMatched) {
+            return {
+              month: bMonth.monthName,
+              fullMonth: bMonth.fullMonthName,
+              income: Math.round(bInc * 100) / 100,
+              expense: Math.round(bExp * 100) / 100,
+              net: Math.round(bNet * 100) / 100,
+              hasActivity: true
+            };
+          }
+        }
 
-      const months = MONTH_NAMES_SHORT.map((name, idx) => {
         const monthNum = String(idx + 1).padStart(2, '0');
         const prefix = `${selectedYear}-${monthNum}`;
         const txs = yearTransactions.filter(
           (t) => bankAccs.some((a) => a.id === t.accountId) && t.date.startsWith(prefix)
         );
         const income = txs
-          .filter((t) => t.type === 'income' && (savingsViewMode === 'gross' || !isCapitalTransfer(t)))
+          .filter((t) => t.type === 'income')
           .reduce((s, t) => s + t.amount, 0);
         const expense = txs
-          .filter((t) => t.type === 'expense' && (savingsViewMode === 'gross' || !isCapitalTransfer(t)))
+          .filter((t) => t.type === 'expense')
           .reduce((s, t) => s + t.amount, 0);
         return {
           month: name,
           fullMonth: MONTH_NAMES_FULL[idx],
-          income,
-          expense,
-          net: income - expense,
+          income: Math.round(income * 100) / 100,
+          expense: Math.round(expense * 100) / 100,
+          net: Math.round((income - expense) * 100) / 100,
           hasActivity: txs.length > 0
         };
       });
@@ -872,9 +848,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
       const yearExpense = Math.round(months.reduce((s, m) => s + m.expense, 0) * 100) / 100;
       return {
         title: `Banco: ${bankName}`,
-        subtitle: savingsViewMode === 'real' 
-          ? `Flujo operativo y ahorro en ${bankName}` 
-          : `Todas las entradas y salidas brutas en ${bankName}`,
+        subtitle: `Todas las entradas y salidas reales en ${bankName} (coincidente con Movimientos)`,
         bankColor,
         months,
         yearIncome,
@@ -889,7 +863,7 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
     if (accItem) {
       return {
         title: `${accItem.account.bankName} — ${accItem.account.accountName}`,
-        subtitle: `Cuenta: ${accItem.account.accountNumberMasked || accItem.account.type}`,
+        subtitle: `Movimientos totales de la cuenta (${accItem.account.accountNumberMasked || accItem.account.type})`,
         bankColor: accItem.account.color || '#004481',
         months: accItem.months,
         yearIncome: accItem.yearIncome,
@@ -916,7 +890,9 @@ export const YearlyClosure: React.FC<YearlyClosureProps> = ({
     activeAccountsInYear,
     yearTransactions,
     selectedYear,
-    allAccountsMonthlyCashflow
+    allAccountsMonthlyCashflow,
+    savingsViewMode,
+    currentBenchmark
   ]);
 
   const [printTarget, setPrintTarget] = useState<'all' | 'balances' | 'monthly'>('all');

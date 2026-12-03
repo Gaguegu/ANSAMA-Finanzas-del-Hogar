@@ -2248,6 +2248,33 @@ export function isCapitalTransfer(tx: Transaction): boolean {
     return true;
   }
 
+  // Si el usuario fijó manualmente una categoría distinta a Traspaso, respetarla siempre
+  if (tx.isManualCategory) {
+    return false;
+  }
+
+  // Si ya tiene asignada una categoría concreta del presupuesto familiar (no genérica ni traspaso),
+  // es un ingreso o gasto real del hogar aunque el concepto bancario incluya la palabra "transferencia"
+  const nonTransferConcreteCategories = new Set([
+    'cat-nomina',
+    'cat-rendimientos',
+    'cat-vivienda',
+    'cat-alimentacion',
+    'cat-suministros',
+    'cat-transporte',
+    'cat-ocio',
+    'cat-salud',
+    'cat-suscripciones',
+    'cat-seguros',
+    'cat-comunidad',
+    'cat-efectivo',
+    'cat-hogar',
+    'cat-impuestos'
+  ]);
+  if (tx.categoryId && nonTransferConcreteCategories.has(tx.categoryId)) {
+    return false;
+  }
+
   const title = (tx.title || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const note = (tx.note || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const combined = `${title} ${note}`;
@@ -2269,7 +2296,6 @@ export function isCapitalTransfer(tx: Transaction): boolean {
 
   // Si expresamente es nómina, sueldo o pensión, SIEMPRE es ingreso real familiar
   if (
-    tx.categoryId === 'cat-nomina' ||
     combined.includes('nomina') ||
     combined.includes('sueldo') ||
     combined.includes('pension') ||

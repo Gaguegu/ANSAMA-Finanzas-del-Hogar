@@ -265,11 +265,14 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
 
   // Compute real income and expenses for the month according to savingsViewMode
   const monthIncome = useMemo(() => {
-    if (currentClosure.isClosed && currentClosure.auditedIncome !== undefined) {
-      return currentClosure.auditedIncome;
-    }
-    if (monthBenchmark && savingsViewMode === 'real') {
+    if (monthBenchmark) {
+      if (currentClosure.isClosed && currentClosure.auditedIncome !== undefined) {
+        return currentClosure.auditedIncome;
+      }
       return monthBenchmark.income;
+    }
+    if (monthTransactions.length === 0 && currentClosure.isClosed && currentClosure.auditedIncome !== undefined && savingsViewMode === 'real') {
+      return currentClosure.auditedIncome;
     }
     return monthTransactions
       .filter((tx) => tx.type === 'income' && (savingsViewMode === 'gross' || !isCapitalTransfer(tx)))
@@ -277,11 +280,14 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
   }, [monthTransactions, savingsViewMode, monthBenchmark, currentClosure]);
 
   const monthExpense = useMemo(() => {
-    if (currentClosure.isClosed && currentClosure.auditedExpense !== undefined) {
-      return currentClosure.auditedExpense;
-    }
-    if (monthBenchmark && savingsViewMode === 'real') {
+    if (monthBenchmark) {
+      if (currentClosure.isClosed && currentClosure.auditedExpense !== undefined) {
+        return currentClosure.auditedExpense;
+      }
       return monthBenchmark.expense;
+    }
+    if (monthTransactions.length === 0 && currentClosure.isClosed && currentClosure.auditedExpense !== undefined && savingsViewMode === 'real') {
+      return currentClosure.auditedExpense;
     }
     return monthTransactions
       .filter((tx) => tx.type === 'expense' && (savingsViewMode === 'gross' || !isCapitalTransfer(tx)))
@@ -295,14 +301,14 @@ export const MonthlyClosure: React.FC<MonthlyClosureProps> = ({
   }, [monthTransactions]);
 
   const monthNet = useMemo(() => {
-    if (currentClosure.isClosed && currentClosure.auditedNet !== undefined) {
-      return currentClosure.auditedNet;
-    }
-    if (monthBenchmark && savingsViewMode === 'real') {
+    if (monthBenchmark) {
+      if (currentClosure.isClosed && currentClosure.auditedNet !== undefined) {
+        return currentClosure.auditedNet;
+      }
       return monthBenchmark.net;
     }
     return monthIncome - monthExpense;
-  }, [monthIncome, monthExpense, monthBenchmark, savingsViewMode, currentClosure]);
+  }, [monthIncome, monthExpense, monthBenchmark, currentClosure]);
 
   const savingsRate = monthIncome > 0 ? Math.round((monthNet / monthIncome) * 100) : 0;
 
