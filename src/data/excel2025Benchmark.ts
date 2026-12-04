@@ -447,23 +447,54 @@ export function getBenchmarkForYear(year: number): YearBenchmark | null {
 /**
  * Identifica la clave benchmark del Excel 2025 para una cuenta bancaria dada
  */
-export function matchAccountToBenchmarkKey(acc: { id?: string; bankId?: string; bankName?: string; accountName?: string }): string | null {
+export function matchAccountToBenchmarkKey(acc: { id?: string; bankId?: string; bankName?: string; accountName?: string; type?: string }): string | null {
   const bankId = (acc.bankId || '').toLowerCase();
   const bankName = (acc.bankName || '').toLowerCase();
   const accName = (acc.accountName || '').toLowerCase();
   const id = (acc.id || '').toLowerCase();
+  const accType = (acc.type || '').toLowerCase();
   const text = `${bankId} ${bankName} ${accName} ${id}`;
 
-  if (text.includes('bbva')) return 'bbva';
-  if (text.includes('bankinter')) return 'bankinter';
+  if (text.includes('bbva')) {
+    if (accType === 'deposit' || accType === 'investment') return null;
+    return 'bbva';
+  }
+  if (text.includes('bankinter')) {
+    if (accType === 'investment') return null;
+    return 'bankinter';
+  }
   if (text.includes('trade') || text.includes('republic')) return 'trade_republic';
-  if (text.includes('imagin') || text.includes('caixa')) return 'imagin';
+  if (text.includes('imagin') || text.includes('caixa')) {
+    if (accType === 'deposit' || accType === 'investment') return null;
+    return 'imagin';
+  }
   if (text.includes('openbank') || text.includes('ob')) {
-    if (text.includes('fij') || text.includes('plazo') || text.includes('deposito') || text.includes('imposicion')) return 'openbank_fija';
+    if (accType === 'investment') return null;
+    if (
+      accType === 'deposit' ||
+      text.includes('fij') ||
+      text.includes('plazo') ||
+      text.includes('deposito') ||
+      text.includes('depósito') ||
+      text.includes('imposicion') ||
+      text.includes('imposición')
+    ) {
+      return 'openbank_fija';
+    }
     return 'openbank_cte';
   }
   if (text.includes('ing')) {
     if (text.includes('naranja')) return 'ing_naranja';
+    if (
+      accType === 'deposit' ||
+      accType === 'investment' ||
+      text.includes('deposito') ||
+      text.includes('depósito') ||
+      text.includes('plazo') ||
+      text.includes('valores')
+    ) {
+      return null;
+    }
     return 'ing_nomina';
   }
   return null;

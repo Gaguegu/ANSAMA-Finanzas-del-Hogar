@@ -35,6 +35,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [type, setType] = useState<AccountType>('checking');
   const [balanceStr, setBalanceStr] = useState('');
   const [balanceDate, setBalanceDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [openedFromMonth, setOpenedFromMonth] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
@@ -53,7 +54,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     setIban('');
     setType(targetType || initialType || 'checking');
     setBalanceStr('');
-    setBalanceDate(new Date().toISOString().split('T')[0]);
+    const todayStr = new Date().toISOString().split('T')[0];
+    setBalanceDate(todayStr);
+    setOpenedFromMonth((targetType || initialType) === 'deposit' ? todayStr.substring(0, 7) : '');
     setError(null);
     setShowDeleteConfirm(false);
   };
@@ -78,6 +81,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           accountToEdit.balanceDate || 
           (accountToEdit.lastSynced ? accountToEdit.lastSynced.split('T')[0] : new Date().toISOString().split('T')[0])
         );
+        setOpenedFromMonth(accountToEdit.openedFromMonth || '');
       } else {
         // Al dar al botón Añadir cuenta: TODOS los datos en blanco para meter el nuevo Banco
         resetFormToBlank(initialType);
@@ -220,6 +224,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             ? '#f0f9ff' 
             : '#f0fdf4',
       borderColor: color,
+      ...(openedFromMonth && openedFromMonth.length >= 7 ? { openedFromMonth } : {}),
       ...((accountToEdit?.isArchived || (accountToEdit?.archivePeriods && accountToEdit.archivePeriods.length > 0))
         ? {
             isArchived: accountToEdit.isArchived,
@@ -566,21 +571,51 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </div>
 
           {/* Campo IBAN / Referencia */}
-          <div>
-            <label className="block text-xs font-bold text-zinc-700 mb-1">
-              {type === 'investment' 
-                ? 'Nº Cuenta / Ref. Cartera' 
-                : type === 'deposit'
-                  ? 'Nº Depósito / IBAN' 
-                  : 'Número IBAN'}
-            </label>
-            <input
-              type="text"
-              value={iban}
-              onChange={(e) => setIban(e.target.value)}
-              placeholder={getIbanPlaceholder()}
-              className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-zinc-50 border border-zinc-200 focus:bg-white text-zinc-900"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-zinc-700 mb-1">
+                {type === 'investment' 
+                  ? 'Nº Cuenta / Ref. Cartera' 
+                  : type === 'deposit'
+                    ? 'Nº Depósito / IBAN' 
+                    : 'Número IBAN'}
+              </label>
+              <input
+                type="text"
+                value={iban}
+                onChange={(e) => setIban(e.target.value)}
+                placeholder={getIbanPlaceholder()}
+                className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-zinc-50 border border-zinc-200 focus:bg-white text-zinc-900"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-zinc-700 mb-1 flex items-center justify-between">
+                <span>Vigente desde (Mes de alta)</span>
+                {openedFromMonth && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenedFromMonth('')}
+                    className="text-[10px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    Desde inicio
+                  </button>
+                )}
+              </label>
+              <input
+                type="month"
+                min="2025-01"
+                max="2030-12"
+                value={openedFromMonth}
+                onChange={(e) => setOpenedFromMonth(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-semibold rounded-xl bg-zinc-50 border border-zinc-200 focus:bg-white text-zinc-900"
+              />
+              <p className="text-[10px] text-zinc-500 mt-1 leading-snug">
+                {openedFromMonth
+                  ? `Solo se mostrará desde ${formatMonthName(openedFromMonth)} en adelante.`
+                  : 'Opcional: indícalo si se abrió en un mes concreto (ej. nov 2026) para que no salga en 2025.'}
+              </p>
+            </div>
           </div>
 
           {showDeleteConfirm ? (

@@ -45,6 +45,7 @@ export interface BankAccount {
   archivedFromMonth?: string; // Mes YYYY-MM a partir del cual deja de mostrarse (ej. '2027-01')
   archiveReason?: string;     // Motivo de la baja (ej. 'Depósito vencido', 'Banco cancelado')
   archivePeriods?: ArchivePeriod[]; // Lista de uno o varios periodos de baja (dentro del mismo año o varios años)
+  openedFromMonth?: string;   // Mes YYYY-MM a partir del cual existe / está vigente la cuenta o depósito (ej. '2026-11')
 }
 
 export interface TransactionCategory {

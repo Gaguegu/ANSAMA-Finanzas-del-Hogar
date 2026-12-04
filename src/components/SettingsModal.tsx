@@ -274,7 +274,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const { newState, updatedAccountsCount, restoredClosuresCount } = restoreBankBalancesOnlyFromBackup(
         appState,
-        pendingBalancesPreview.rawBackupData
+        pendingBalancesPreview.rawBackupData,
+        pendingBalancesPreview.fileName
       );
       onStateUpdated(newState);
       setPendingBalancesPreview(null);
@@ -551,19 +552,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div>
                   • Cuentas coincidentes a recuperar:{' '}
                   <strong className="text-white">{pendingBalancesPreview.matchedAccountsCount} cuentas</strong>
+                  {pendingBalancesPreview.unmatchedCurrentAccountsCount > 0 && (
+                    <span className="text-emerald-200/80">
+                      {' '}({pendingBalancesPreview.unmatchedCurrentAccountsCount} posterior/es a la copia se pondrán a 0,00 € hasta su fecha de alta)
+                    </span>
+                  )}
                 </div>
                 <div>
                   • Meses con cierres en esta copia:{' '}
                   <strong className="text-white">
                     {pendingBalancesPreview.closuresCount} meses
-                    {pendingBalancesPreview.earliestMonth && pendingBalancesPreview.latestMonth
-                      ? ` (${pendingBalancesPreview.earliestMonth} a ${pendingBalancesPreview.latestMonth})`
+                    {pendingBalancesPreview.earliestMonth && (pendingBalancesPreview.effectiveTargetMonth || pendingBalancesPreview.latestMonth)
+                      ? ` (${pendingBalancesPreview.earliestMonth} a ${pendingBalancesPreview.effectiveTargetMonth || pendingBalancesPreview.latestMonth})`
                       : ''}
                   </strong>
                 </div>
                 {pendingBalancesPreview.latestClosureBackupTotal !== null && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    <span>• Cierre {pendingBalancesPreview.latestMonth}:</span>
+                    <span>• Saldos a {pendingBalancesPreview.effectiveTargetMonth || pendingBalancesPreview.latestMonth}:</span>
                     {pendingBalancesPreview.latestClosureCurrentTotal !== null && (
                       <>
                         <span className="text-zinc-300 line-through">
