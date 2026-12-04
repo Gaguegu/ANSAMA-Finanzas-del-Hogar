@@ -1315,19 +1315,29 @@ export function cleanAndRestoreBackup(parsed: any): AppState {
   return normalized;
 }
 
+export interface BalancesOnlyMonthSummary {
+  month: string;
+  total: number;
+  isClosed: boolean;
+}
+
 export interface BalancesOnlyBackupPreview {
   rawBackupData: any;
   fileName?: string;
   matchedAccountsCount: number;
+  addedFromBackupCount: number;
   unmatchedCurrentAccountsCount: number;
   closuresCount: number;
   earliestMonth: string | null;
   latestMonth: string | null;
   effectiveTargetMonth: string | null;
+  targetMonthWasOpenInBackup: boolean;
+  laterClosuresCount: number;
   currentAccountsTotal: number;
   backupAccountsTotal: number;
   latestClosureCurrentTotal: number | null;
   latestClosureBackupTotal: number | null;
+  monthSummaries: BalancesOnlyMonthSummary[];
 }
 
 function normalizeMatchText(val?: string): string {
@@ -1389,7 +1399,7 @@ function matchAccountsWithBackup(
     if (match) claim(acc, match);
   }
 
-  // Pass 4: Same bankId + specific non-placeholder accountNumberMasked
+  // Pass 4: Same bankId + specific non-placeholder accountNumberMasked (and compatible type)
   for (const acc of currentAccounts) {
     if (currentToBackup.has(acc.id)) continue;
     const accMask = normalizeMatchText(acc.accountNumberMasked);
@@ -1398,6 +1408,7 @@ function matchAccountsWithBackup(
       (b) =>
         !usedBackupIds.has(b.id) &&
         b.bankId === acc.bankId &&
+        b.type === acc.type &&
         normalizeMatchText(b.accountNumberMasked) === accMask
     );
     if (match) claim(acc, match);
@@ -1414,32 +1425,13 @@ function matchAccountsWithBackup(
     if (match) claim(acc, match);
   }
 
-  // Pass 6: Unique remaining unmatched account per bankId + type (or bankId)
-  for (const acc of currentAccounts) {
-    if (currentToBackup.has(acc.id)) continue;
-    const sameCurrType = currentAccounts.filter(
-      (c) => !currentToBackup.has(c.id) && c.bankId === acc.bankId && c.type === acc.type
-    );
-    const sameBackType = backupAccounts.filter(
-      (b) => !usedBackupIds.has(b.id) && b.bankId === acc.bankId && b.type === acc.type
-    );
-    if (sameCurrType.length === 1 && sameBackType.length === 1) {
-      claim(acc, sameBackType[0]);
-      continue;
-    }
-
-    const sameCurrBank = currentAccounts.filter(
-      (c) => !currentToBackup.has(c.id) && c.bankId === acc.bankId
-    );
-    const sameBackBank = backupAccounts.filter(
-      (b) => !usedBackupIds.has(b.id) && b.bankId === acc.bankId
-    );
-    if (sameCurrBank.length === 1 && sameBackBank.length === 1) {
-      claim(acc, sameBackBank[0]);
-    }
-  }
-
   return { currentToBackup, backupToCurrentId };
+}
+
+function getNextMonthYM(ym: string): string {
+  const [y, m] = ym.split('-').map(Number);
+  if (m === 12) return `${y + 1}-01`;
+  return `${y}-${String(m + 1).padStart(2, '0')}`;
 }
 
 function detectBackupEffectiveMonth(
@@ -1448,44 +1440,65 @@ function detectBackupEffectiveMonth(
   backupClosures: MonthClosure[],
   fileName?: string
 ): string | null {
-  const candidates: string[] = [];
+  const closureMonths = backupClosures
+    .map((c) => c.month)
+    .filter((m) => m && /^\d{4}-\d{2}$/.test(m))
+    .sort((a, b) => a.localeCompare(b));
+  const latestClosureMonth = closureMonths.length > 0 ? closureMonths[closureMonths.length - 1] : null;
 
-  for (const c of backupClosures) {
-    if (c.month && /^\d{4}-\d{2}$/.test(c.month)) {
-      candidates.push(c.month);
-    }
-  }
+  const closedClosureMonths = backupClosures
+    .filter((c) => c.isClosed || c.isLocked)
+    .map((c) => c.month)
+    .filter((m) => m && /^\d{4}-\d{2}$/.test(m))
+    .sort((a, b) => a.localeCompare(b));
+  const latestClosedClosureMonth = closedClosureMonths.length > 0 ? closedClosureMonths[closedClosureMonths.length - 1] : null;
 
-  for (const acc of backupAccounts) {
-    if (acc.balanceDate && /^\d{4}-\d{2}/.test(acc.balanceDate)) {
-      const m = acc.balanceDate.substring(0, 7);
-      if (m >= '2025-01' && m <= '2035-12') {
-        candidates.push(m);
-      }
-    }
-  }
-
+  const txMonths: string[] = [];
   if (Array.isArray(raw?.transactions)) {
     for (const tx of raw.transactions) {
       if (tx?.date && /^\d{4}-\d{2}/.test(tx.date)) {
         const m = tx.date.substring(0, 7);
         if (m >= '2025-01' && m <= '2035-12') {
-          candidates.push(m);
+          txMonths.push(m);
         }
       }
     }
   }
+  txMonths.sort((a, b) => a.localeCompare(b));
+  const latestTxMonth = txMonths.length > 0 ? txMonths[txMonths.length - 1] : null;
 
-  if (candidates.length === 0 && fileName) {
-    const match = fileName.match(/(202\d-\d{2})/);
-    if (match) {
-      candidates.push(match[1]);
-    }
+  // Priorizar el último mes real de movimientos o cierres (una copia exportada el 29/11 con datos hasta octubre
+  // puede tener balanceDate de exportación 2026-11-29 aunque sus saldos y movimientos sean de 2026-10)
+  if (latestTxMonth && latestClosedClosureMonth) {
+    return latestTxMonth >= latestClosedClosureMonth ? latestTxMonth : latestClosedClosureMonth;
+  }
+  if (latestTxMonth) {
+    return latestTxMonth;
+  }
+  if (latestClosureMonth) {
+    return latestClosureMonth;
   }
 
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => a.localeCompare(b));
-  return candidates[candidates.length - 1];
+  const balMonths: string[] = [];
+  for (const acc of backupAccounts) {
+    if (acc.balanceDate && /^\d{4}-\d{2}/.test(acc.balanceDate)) {
+      const m = acc.balanceDate.substring(0, 7);
+      if (m >= '2025-01' && m <= '2035-12') {
+        balMonths.push(m);
+      }
+    }
+  }
+  if (balMonths.length > 0) {
+    balMonths.sort((a, b) => a.localeCompare(b));
+    return balMonths[balMonths.length - 1];
+  }
+
+  if (fileName) {
+    const match = fileName.match(/(202\d-\d{2})/);
+    if (match) return match[1];
+  }
+
+  return null;
 }
 
 export function previewBankBalancesFromBackup(
@@ -1509,22 +1522,24 @@ export function previewBankBalancesFromBackup(
   }
 
   const { currentToBackup } = matchAccountsWithBackup(currentState.accounts, backupAccounts);
+  const matchedBackupIds = new Set<string>(Array.from(currentToBackup.values()).map((b) => b.id));
+  const addedFromBackupCount = backupAccounts.filter((b) => !matchedBackupIds.has(b.id)).length;
 
   let matchedAccountsCount = 0;
   let unmatchedCurrentAccountsCount = 0;
   let currentAccountsTotal = 0;
-  let backupAccountsTotal = 0;
 
   for (const acc of currentState.accounts) {
     const match = currentToBackup.get(acc.id);
     if (match) {
       matchedAccountsCount++;
       currentAccountsTotal += Number(acc.balance) || 0;
-      backupAccountsTotal += Number(match.balance) || 0;
     } else {
       unmatchedCurrentAccountsCount++;
     }
   }
+
+  const backupAccountsTotal = backupAccounts.reduce((sum, b) => sum + (Number(b.balance) || 0), 0);
 
   const sortedClosures = [...backupClosures].sort((a, b) => a.month.localeCompare(b.month));
   const earliestMonth = sortedClosures.length > 0 ? sortedClosures[0].month : null;
@@ -1532,18 +1547,40 @@ export function previewBankBalancesFromBackup(
   const latestMonth = latestClosure ? latestClosure.month : null;
   const effectiveTargetMonth = detectBackupEffectiveMonth(raw, backupAccounts, backupClosures, fileName);
 
+  const bAccountById = new Map<string, BankAccount>(backupAccounts.map((b) => [b.id, b]));
+  const monthSummaries: BalancesOnlyMonthSummary[] = sortedClosures
+    .filter((c) => c.auditedBalances && Object.keys(c.auditedBalances).length > 0)
+    .map((c) => {
+      let total = 0;
+      for (const [bId, v] of Object.entries(c.auditedBalances || {})) {
+        if (bId === 'acc-bbva-tarjeta') continue;
+        const bAcc = bAccountById.get(bId);
+        if (bAcc && !isAccountActiveInMonth(bAcc, c.month)) continue;
+        total += Number(v) || 0;
+      }
+      return {
+        month: c.month,
+        total: Math.round(total * 100) / 100,
+        isClosed: Boolean(c.isClosed || c.isLocked)
+      };
+    });
+
   let latestClosureCurrentTotal: number | null = null;
   let latestClosureBackupTotal: number | null = null;
+  let targetMonthWasOpenInBackup = false;
 
   const targetMonthForPreview = effectiveTargetMonth || latestMonth;
   if (targetMonthForPreview) {
     const backupTargetClosure = sortedClosures.find((c) => c.month === targetMonthForPreview);
-    if (backupTargetClosure && backupTargetClosure.auditedBalances) {
-      latestClosureBackupTotal = Object.entries(backupTargetClosure.auditedBalances)
-        .filter(([id]) => id !== 'acc-bbva-tarjeta')
-        .reduce((s, [, v]) => s + (Number(v) || 0), 0);
-    } else if (matchedAccountsCount > 0) {
-      latestClosureBackupTotal = backupAccountsTotal;
+    targetMonthWasOpenInBackup = !backupTargetClosure || (!backupTargetClosure.isClosed && !backupTargetClosure.isLocked);
+
+    if (backupTargetClosure && backupTargetClosure.auditedBalances && (backupTargetClosure.isClosed || backupTargetClosure.isLocked)) {
+      latestClosureBackupTotal = monthSummaries.find((ms) => ms.month === targetMonthForPreview)?.total ?? null;
+    } else if (backupAccounts.length > 0) {
+      latestClosureBackupTotal = backupAccounts.reduce((s, b) => {
+        if (!isAccountActiveInMonth(b, targetMonthForPreview)) return s;
+        return s + (Number(b.balance) || 0);
+      }, 0);
     }
 
     const currTarget = (currentState.monthlyClosures || []).find((c) => c.month === targetMonthForPreview);
@@ -1554,31 +1591,47 @@ export function previewBankBalancesFromBackup(
     }
   }
 
+  const laterClosuresCount = targetMonthForPreview
+    ? (currentState.monthlyClosures || []).filter((c) => c.month > targetMonthForPreview).length
+    : 0;
+
   return {
     rawBackupData: raw,
     fileName,
     matchedAccountsCount,
+    addedFromBackupCount,
     unmatchedCurrentAccountsCount,
     closuresCount: backupClosures.length,
     earliestMonth,
     latestMonth,
     effectiveTargetMonth,
+    targetMonthWasOpenInBackup,
+    laterClosuresCount,
     currentAccountsTotal: Math.round(currentAccountsTotal * 100) / 100,
     backupAccountsTotal: Math.round(backupAccountsTotal * 100) / 100,
     latestClosureCurrentTotal: latestClosureCurrentTotal !== null ? Math.round(latestClosureCurrentTotal * 100) / 100 : null,
-    latestClosureBackupTotal: latestClosureBackupTotal !== null ? Math.round(latestClosureBackupTotal * 100) / 100 : null
+    latestClosureBackupTotal: latestClosureBackupTotal !== null ? Math.round(latestClosureBackupTotal * 100) / 100 : null,
+    monthSummaries
   };
 }
 
+export interface RestoreBalancesOptions {
+  fileName?: string;
+  targetMonthOverride?: string;
+  lockTargetMonth?: boolean;
+  clearPostBackupClosures?: boolean;
+}
+
 /**
- * Restaura ÚNICAMENTE los saldos bancarios (saldos de cuentas y cierres mensuales)
- * desde una copia de seguridad, manteniendo 100% intactos los movimientos (transactions),
- * rendimientos (yieldRecords), categorías y configuración de seguridad actuales.
+ * Restaura ÚNICAMENTE los saldos bancarios (cuentas y cierres mensuales)
+ * con la misma fidelidad que una restauración total (mismos saldos, fechas, bajas y cierres de la copia),
+ * manteniendo 100% intactos los movimientos actuales (transactions), rendimientos (yieldRecords),
+ * categorías y configuración de seguridad.
  */
 export function restoreBankBalancesOnlyFromBackup(
   currentState: AppState,
   parsed: any,
-  fileName?: string
+  optionsOrFileName?: string | RestoreBalancesOptions
 ): {
   newState: AppState;
   updatedAccountsCount: number;
@@ -1588,6 +1641,11 @@ export function restoreBankBalancesOnlyFromBackup(
   if (!parsed) {
     throw new Error('El archivo no contiene un formato de datos válido.');
   }
+
+  const opts: RestoreBalancesOptions =
+    typeof optionsOrFileName === 'string'
+      ? { fileName: optionsOrFileName }
+      : optionsOrFileName || {};
 
   const raw = parsed.state || parsed;
   const backupAccounts: BankAccount[] = Array.isArray(raw.accounts)
@@ -1606,13 +1664,14 @@ export function restoreBankBalancesOnlyFromBackup(
     backupAccounts
   );
 
-  const effectiveMonth = detectBackupEffectiveMonth(raw, backupAccounts, backupClosures, fileName);
+  const detectedMonth = detectBackupEffectiveMonth(raw, backupAccounts, backupClosures, opts.fileName);
+  const targetMonth =
+    opts.targetMonthOverride && /^\d{4}-\d{2}$/.test(opts.targetMonthOverride)
+      ? opts.targetMonthOverride
+      : detectedMonth;
 
-  const getNextMonth = (ym: string): string => {
-    const [y, m] = ym.split('-').map(Number);
-    if (m === 12) return `${y + 1}-01`;
-    return `${y}-${String(m + 1).padStart(2, '0')}`;
-  };
+  const shouldClearLaterClosures = opts.clearPostBackupClosures !== false;
+  const shouldLockTargetMonth = opts.lockTargetMonth !== false;
 
   // IDs de cuentas que figuran de algún modo en los cierres del backup
   const backupClosureAccountIds = new Set<string>();
@@ -1625,9 +1684,14 @@ export function restoreBankBalancesOnlyFromBackup(
   }
 
   let updatedAccountsCount = 0;
-  const updatedAccounts: BankAccount[] = currentState.accounts.map((acc) => {
+  const usedBackupIds = new Set<string>();
+
+  // 1. Actualizar cuentas actuales que coincidan con la copia (manteniendo su ID para no desvincular ningún movimiento)
+  //    y restaurar exactamente sus saldos, fechas y periodos de vigencia/baja de la copia.
+  const updatedCurrentAccounts: BankAccount[] = currentState.accounts.map((acc) => {
     const match = currentToBackup.get(acc.id);
     if (match) {
+      usedBackupIds.add(match.id);
       updatedAccountsCount++;
       const restoredBalance = typeof match.balance === 'number' && !isNaN(match.balance)
         ? Math.round(match.balance * 100) / 100
@@ -1635,40 +1699,68 @@ export function restoreBankBalancesOnlyFromBackup(
 
       return {
         ...acc,
+        type: match.type || acc.type,
         balance: restoredBalance,
         balanceDate: match.balanceDate || acc.balanceDate,
-        lastSynced: match.lastSynced || acc.lastSynced
+        lastSynced: match.lastSynced || acc.lastSynced,
+        isArchived: match.isArchived,
+        archivedAt: match.archivedAt,
+        archivedFromMonth: match.archivedFromMonth,
+        archiveReason: match.archiveReason,
+        archivePeriods: match.archivePeriods ? match.archivePeriods.map((p) => ({ ...p })) : undefined,
+        openedFromMonth: match.openedFromMonth
       };
     }
 
-    // Cuenta que NO existía en la copia (ej. depósito dado de alta en noviembre cuando restauramos copia de octubre)
-    if (effectiveMonth && !backupClosureAccountIds.has(acc.id) && !acc.openedFromMonth) {
+    // Cuenta posterior a la copia (ej. depósito dado de alta en noviembre al restaurar copia de octubre):
+    // mantenerla intacta para conservar sus movimientos de noviembre, pero marcar su mes de alta tras targetMonth.
+    if (targetMonth && !backupClosureAccountIds.has(acc.id)) {
       const accTxs = (currentState.transactions || []).filter((t) => t.accountId === acc.id && t.date);
-      const hasTxUpToBackup = accTxs.some((t) => t.date.substring(0, 7) <= effectiveMonth);
+      const hasTxUpToBackup = accTxs.some((t) => t.date.substring(0, 7) <= targetMonth);
       const accBalMonth = acc.balanceDate && acc.balanceDate.length >= 7 ? acc.balanceDate.substring(0, 7) : '';
 
-      if (!hasTxUpToBackup && (accTxs.length > 0 || (accBalMonth && accBalMonth > effectiveMonth) || acc.type === 'deposit')) {
-        const earliestTxMonth = accTxs.length > 0
-          ? accTxs.reduce((min, t) => (t.date < min ? t.date : min), accTxs[0].date).substring(0, 7)
-          : '';
+      const earliestTxMonth = accTxs.length > 0
+        ? accTxs.reduce((min, t) => (t.date < min ? t.date : min), accTxs[0].date).substring(0, 7)
+        : '';
+
+      if (!acc.openedFromMonth || acc.openedFromMonth <= targetMonth) {
         const inferredOpened =
-          earliestTxMonth && earliestTxMonth > effectiveMonth
+          !hasTxUpToBackup && earliestTxMonth && earliestTxMonth > targetMonth
             ? earliestTxMonth
-            : accBalMonth && accBalMonth > effectiveMonth
+            : !hasTxUpToBackup && accBalMonth && accBalMonth > targetMonth
               ? accBalMonth
-              : getNextMonth(effectiveMonth);
-        return {
-          ...acc,
-          openedFromMonth: inferredOpened
-        };
+              : !hasTxUpToBackup
+                ? getNextMonthYM(targetMonth)
+                : acc.openedFromMonth;
+
+        if (inferredOpened) {
+          return {
+            ...acc,
+            openedFromMonth: inferredOpened
+          };
+        }
       }
     }
 
     return acc;
   });
 
-  // Conservar únicamente cierres estrictamente posteriores a la copia (ej. noviembre/diciembre)
-  // y reconstruir limpiamente todos los meses hasta effectiveMonth desde la copia (sin arrastrar contaminación previa)
+  // 2. Incorporar cuentas que estaban en la copia y habían sido eliminadas posteriormente,
+  //    para no perder ni un solo céntimo de los saldos históricos ni cierres de la copia.
+  const backupOnlyAccounts: BankAccount[] = backupAccounts
+    .filter((bAcc) => !usedBackupIds.has(bAcc.id))
+    .map((bAcc) => {
+      updatedAccountsCount++;
+      return {
+        ...bAcc,
+        archivePeriods: bAcc.archivePeriods ? bAcc.archivePeriods.map((p) => ({ ...p })) : undefined
+      };
+    });
+
+  const updatedAccounts: BankAccount[] = [...updatedCurrentAccounts, ...backupOnlyAccounts];
+  const updatedAccountById = new Map<string, BankAccount>(updatedAccounts.map((a) => [a.id, a]));
+
+  // 3. Reconstruir closuresMap limpiamente desde la copia (sin arrastrar contaminación previa de auditedBalances)
   const existingClosuresByMonth = new Map<string, MonthClosure>();
   for (const existing of currentState.monthlyClosures || []) {
     if (existing && existing.month) {
@@ -1677,12 +1769,14 @@ export function restoreBankBalancesOnlyFromBackup(
   }
 
   const closuresMap = new Map<string, MonthClosure>();
-  for (const existing of currentState.monthlyClosures || []) {
-    if (existing && existing.month && (!effectiveMonth || existing.month > effectiveMonth)) {
-      closuresMap.set(existing.month, {
-        ...existing,
-        auditedBalances: existing.auditedBalances ? { ...existing.auditedBalances } : undefined
-      });
+  if (!shouldClearLaterClosures) {
+    for (const existing of currentState.monthlyClosures || []) {
+      if (existing && existing.month && (!targetMonth || existing.month > targetMonth)) {
+        closuresMap.set(existing.month, {
+          ...existing,
+          auditedBalances: existing.auditedBalances ? { ...existing.auditedBalances } : undefined
+        });
+      }
     }
   }
 
@@ -1694,7 +1788,6 @@ export function restoreBankBalancesOnlyFromBackup(
     backupMonthsSet.add(mKey);
     restoredClosuresCount++;
 
-    const existing = existingClosuresByMonth.get(mKey);
     const cleanAuditedBalances: Record<string, number> = {};
 
     if (bClosure.auditedBalances && typeof bClosure.auditedBalances === 'object') {
@@ -1703,11 +1796,16 @@ export function restoreBankBalancesOnlyFromBackup(
         const numVal = Number(bVal);
         if (isNaN(numVal)) continue;
         const targetId = backupToCurrentId.get(bAccId) || bAccId;
-        cleanAuditedBalances[targetId] = Math.round(numVal * 100) / 100;
+        const targetAcc = updatedAccountById.get(targetId);
+        if (targetAcc && !isAccountActiveInMonth(targetAcc, mKey)) {
+          cleanAuditedBalances[targetId] = 0;
+        } else {
+          cleanAuditedBalances[targetId] = Math.round(numVal * 100) / 100;
+        }
       }
     }
 
-    // Cualquier cuenta actual no presente en ese cierre de la copia (ej. depósito creado después) queda a 0 en ese mes
+    // Cualquier cuenta nueva creada después queda a 0 en el historial de la copia
     for (const acc of updatedAccounts) {
       if (cleanAuditedBalances[acc.id] === undefined) {
         cleanAuditedBalances[acc.id] = 0;
@@ -1715,56 +1813,71 @@ export function restoreBankBalancesOnlyFromBackup(
     }
 
     closuresMap.set(mKey, {
-      ...(existing || {}),
       ...bClosure,
-      auditedBalances: cleanAuditedBalances,
-      auditedByBank: bClosure.auditedByBank || existing?.auditedByBank
+      auditedBalances: cleanAuditedBalances
     });
   }
 
-  // Si el mes efectivo de la copia (ej. 2026-10 en una copia exportada a finales de octubre antes de cerrar el mes)
-  // no figuraba todavía como cierre en backupClosures, o estaba abierto sin cerrar, aplicar ahí los saldos reales de backup.accounts
-  if (effectiveMonth) {
-    const bEffectiveClosure = backupClosures.find((c) => c.month === effectiveMonth);
-    const existingEffectiveClosure = existingClosuresByMonth.get(effectiveMonth);
-    const shouldApplyAccountsSnapshotToEffectiveMonth =
-      (!bEffectiveClosure && (existingEffectiveClosure !== undefined || currentToBackup.size > 0)) ||
-      (bEffectiveClosure && !bEffectiveClosure.isClosed && !bEffectiveClosure.isLocked);
+  // 4. Si targetMonth (ej. 2026-10 en una copia descargada el 29/11 con movimientos/saldos hasta octubre)
+  //    no figuraba cerrado en backupClosures, aplicarle los saldos exactos de backup.accounts.
+  if (targetMonth && backupAccounts.length > 0) {
+    const bTargetClosure = backupClosures.find((c) => c.month === targetMonth);
+    const existingTargetClosure = existingClosuresByMonth.get(targetMonth);
+    const hasClosedSnapshotInBackup = Boolean(
+      bTargetClosure &&
+      (bTargetClosure.isClosed || bTargetClosure.isLocked) &&
+      bTargetClosure.auditedBalances &&
+      Object.keys(bTargetClosure.auditedBalances).length > 0
+    );
 
-    if (shouldApplyAccountsSnapshotToEffectiveMonth && currentToBackup.size > 0) {
+    if (!hasClosedSnapshotInBackup) {
       const snapshotBalances: Record<string, number> = {};
       for (const acc of updatedAccounts) {
+        if (!isAccountActiveInMonth(acc, targetMonth)) {
+          snapshotBalances[acc.id] = 0;
+          continue;
+        }
         const match = currentToBackup.get(acc.id);
-        if (match && typeof match.balance === 'number' && !isNaN(match.balance)) {
-          snapshotBalances[acc.id] = Math.round(match.balance * 100) / 100;
+        const sourceAcc = match || (backupOnlyAccounts.some((ba) => ba.id === acc.id) ? acc : null);
+        if (sourceAcc && typeof sourceAcc.balance === 'number' && !isNaN(sourceAcc.balance)) {
+          snapshotBalances[acc.id] = Math.round(sourceAcc.balance * 100) / 100;
         } else {
           snapshotBalances[acc.id] = 0;
         }
       }
 
-      const baseClosure = closuresMap.get(effectiveMonth) || existingEffectiveClosure;
-      closuresMap.set(effectiveMonth, {
-        ...(baseClosure || { month: effectiveMonth, isClosed: false, isLocked: false }),
-        month: effectiveMonth,
+      const [yStr, mStr] = targetMonth.split('-');
+      const lastDay = new Date(parseInt(yStr, 10), parseInt(mStr, 10), 0).getDate();
+      const endDateIso = `${targetMonth}-${String(lastDay).padStart(2, '0')}T23:59:59.000Z`;
+
+      const baseClosure = closuresMap.get(targetMonth) || bTargetClosure || existingTargetClosure;
+      closuresMap.set(targetMonth, {
+        ...(baseClosure || { month: targetMonth }),
+        month: targetMonth,
+        isClosed: shouldLockTargetMonth ? true : Boolean(baseClosure?.isClosed),
+        isLocked: shouldLockTargetMonth ? true : Boolean(baseClosure?.isLocked),
+        closedAt: baseClosure?.closedAt || (shouldLockTargetMonth ? endDateIso : undefined),
+        notes: baseClosure?.notes || (shouldLockTargetMonth ? `🔒 Saldos restaurados desde copia (${formatMonthName(targetMonth)})` : undefined),
         auditedBalances: snapshotBalances
       });
-      if (!backupMonthsSet.has(effectiveMonth)) {
-        backupMonthsSet.add(effectiveMonth);
+
+      if (!backupMonthsSet.has(targetMonth)) {
+        backupMonthsSet.add(targetMonth);
         restoredClosuresCount++;
       }
+    } else if (shouldLockTargetMonth && closuresMap.has(targetMonth)) {
+      const c = closuresMap.get(targetMonth)!;
+      closuresMap.set(targetMonth, {
+        ...c,
+        isClosed: true,
+        isLocked: true
+      });
     }
   }
 
-  const mergedClosures = Array.from(closuresMap.values()).sort((a, b) =>
+  const finalClosures = Array.from(closuresMap.values()).sort((a, b) =>
     a.month.localeCompare(b.month)
   );
-
-  // Asegurar metadatos/blindaje de cierres históricos sin sobrescribir ni inventar saldos
-  const finalClosures = ensureAuditedClosures({
-    ...currentState,
-    accounts: updatedAccounts,
-    monthlyClosures: mergedClosures
-  });
 
   // IMPORTANTE: Nunca tocar transactions, yieldRecords, categories ni security
   const newState: AppState = {
@@ -1780,7 +1893,7 @@ export function restoreBankBalancesOnlyFromBackup(
     newState,
     updatedAccountsCount,
     restoredClosuresCount,
-    latestMonth: effectiveMonth || (sortedBackupMonths.length > 0 ? sortedBackupMonths[sortedBackupMonths.length - 1] : null)
+    latestMonth: targetMonth || (sortedBackupMonths.length > 0 ? sortedBackupMonths[sortedBackupMonths.length - 1] : null)
   };
 }
 

@@ -29,7 +29,8 @@ import {
   previewBankBalancesFromBackup,
   restoreBankBalancesOnlyFromBackup,
   BalancesOnlyBackupPreview,
-  formatCurrency
+  formatCurrency,
+  formatMonthName
 } from '../utils/storage';
 import { encryptData, decryptData, hashPassword } from '../utils/crypto';
 import { APP_VERSION } from '../version';
@@ -38,7 +39,7 @@ interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   appState: AppState;
-  onStateUpdated: (newState: AppState) => void;
+  onStateUpdated: (newState: AppState, focusMonth?: string | null) => void;
   isInstalled?: boolean;
   onOpenInstall?: () => void;
   currentPassword?: string;
@@ -76,6 +77,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [pendingFileName, setPendingFileName] = useState<string>('');
   const [importMode, setImportMode] = useState<'full' | 'balances_only'>('full');
   const [pendingBalancesPreview, setPendingBalancesPreview] = useState<BalancesOnlyBackupPreview | null>(null);
+  const [balancesTargetMonth, setBalancesTargetMonth] = useState<string>('');
+  const [balancesLockTargetMonth, setBalancesLockTargetMonth] = useState<boolean>(true);
+  const [balancesClearLaterClosures, setBalancesClearLaterClosures] = useState<boolean>(true);
+  const [showPreviewBreakdown, setShowPreviewBreakdown] = useState<boolean>(false);
   const [importPasswordInput, setImportPasswordInput] = useState('');
   const [importPasswordError, setImportPasswordError] = useState<string | null>(null);
   const [generalImportError, setGeneralImportError] = useState<string | null>(null);
@@ -98,6 +103,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!isOpen) {
       setPendingEncryptedContent(null);
       setPendingBalancesPreview(null);
+      setBalancesTargetMonth('');
+      setShowPreviewBreakdown(false);
       setImportPasswordInput('');
       setImportPasswordError(null);
       setGeneralImportError(null);
@@ -203,6 +210,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           if (mode === 'balances_only') {
             const preview = previewBankBalancesFromBackup(appState, data, file.name);
             setPendingBalancesPreview(preview);
+            setBalancesTargetMonth(preview.effectiveTargetMonth || preview.latestMonth || '');
+            setBalancesLockTargetMonth(true);
+            setBalancesClearLaterClosures(true);
+            setShowPreviewBreakdown(true);
             setGeneralImportError(null);
           } else {
             const cleaned = cleanAndRestoreBackup(data);
@@ -246,6 +257,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           setPendingEncryptedContent(null);
           setImportPasswordInput('');
           setPendingBalancesPreview(preview);
+          setBalancesTargetMonth(preview.effectiveTargetMonth || preview.latestMonth || '');
+          setBalancesLockTargetMonth(true);
+          setBalancesClearLaterClosures(true);
+          setShowPreviewBreakdown(true);
           setGeneralImportError(null);
         } else {
           const cleaned = cleanAndRestoreBackup(data);
@@ -272,21 +287,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleConfirmRestoreBalancesOnly = () => {
     if (!pendingBalancesPreview) return;
     try {
-      const { newState, updatedAccountsCount, restoredClosuresCount } = restoreBankBalancesOnlyFromBackup(
+      const { newState, updatedAccountsCount, restoredClosuresCount, latestMonth } = restoreBankBalancesOnlyFromBackup(
         appState,
         pendingBalancesPreview.rawBackupData,
-        pendingBalancesPreview.fileName
+        {
+          fileName: pendingBalancesPreview.fileName,
+          targetMonthOverride: balancesTargetMonth || undefined,
+          lockTargetMonth: balancesLockTargetMonth,
+          clearPostBackupClosures: balancesClearLaterClosures
+        }
       );
-      onStateUpdated(newState);
+      onStateUpdated(newState, latestMonth);
       setPendingBalancesPreview(null);
       setGeneralImportError(null);
       setShowSuccessToast(
-        `Saldos recuperados (${updatedAccountsCount} cuentas y ${restoredClosuresCount} cierres). Tus movimientos siguen intactos.`
+        `Saldos recuperados (${updatedAccountsCount} cuentas y ${restoredClosuresCount} cierres hasta ${latestMonth ? formatMonthName(latestMonth) : 'la copia'}). Tus ${appState.transactions.length} movimientos siguen intactos.`
       );
       setTimeout(() => {
         setShowSuccessToast(null);
         onClose();
-      }, 1800);
+      }, 2000);
     } catch (err: any) {
       setGeneralImportError(err?.message || 'No se pudieron restaurar los saldos desde la copia.');
       setPendingBalancesPreview(null);
@@ -548,51 +568,98 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </div>
 
-              <div className="text-[11px] text-emerald-100/90 space-y-1.5 leading-relaxed bg-emerald-900/50 rounded-lg p-3 border border-emerald-700/60">
+              <div className="text-[11px] text-emerald-100/90 space-y-2 leading-relaxed bg-emerald-900/50 rounded-lg p-3 border border-emerald-700/60">
                 <div>
-                  • Cuentas coincidentes a recuperar:{' '}
-                  <strong className="text-white">{pendingBalancesPreview.matchedAccountsCount} cuentas</strong>
+                  • Cuentas a restaurar desde copia:{' '}
+                  <strong className="text-white">
+                    {pendingBalancesPreview.matchedAccountsCount + pendingBalancesPreview.addedFromBackupCount} cuentas
+                  </strong>
+                  {pendingBalancesPreview.addedFromBackupCount > 0 && (
+                    <span className="text-amber-300">
+                      {' '}(+{pendingBalancesPreview.addedFromBackupCount} recuperada/s de la copia)
+                    </span>
+                  )}
                   {pendingBalancesPreview.unmatchedCurrentAccountsCount > 0 && (
                     <span className="text-emerald-200/80">
-                      {' '}({pendingBalancesPreview.unmatchedCurrentAccountsCount} posterior/es a la copia se pondrán a 0,00 € hasta su fecha de alta)
+                      {' '}• {pendingBalancesPreview.unmatchedCurrentAccountsCount} posterior/es quedarán a 0,00 € hasta su mes de alta
                     </span>
                   )}
                 </div>
+
                 <div>
-                  • Meses con cierres en esta copia:{' '}
-                  <strong className="text-white">
-                    {pendingBalancesPreview.closuresCount} meses
-                    {pendingBalancesPreview.earliestMonth && (pendingBalancesPreview.effectiveTargetMonth || pendingBalancesPreview.latestMonth)
-                      ? ` (${pendingBalancesPreview.earliestMonth} a ${pendingBalancesPreview.effectiveTargetMonth || pendingBalancesPreview.latestMonth})`
-                      : ''}
-                  </strong>
-                </div>
-                {pendingBalancesPreview.latestClosureBackupTotal !== null && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    <span>• Saldos a {pendingBalancesPreview.effectiveTargetMonth || pendingBalancesPreview.latestMonth}:</span>
-                    {pendingBalancesPreview.latestClosureCurrentTotal !== null && (
-                      <>
-                        <span className="text-zinc-300 line-through">
-                          {formatCurrency(pendingBalancesPreview.latestClosureCurrentTotal)}
-                        </span>
-                        <ArrowRight className="w-3 h-3 text-emerald-300" />
-                      </>
-                    )}
-                    <strong className="text-emerald-300">
-                      {formatCurrency(pendingBalancesPreview.latestClosureBackupTotal)}
-                    </strong>
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span>• Saldo en cuentas actuales:</span>
-                  <span className="text-zinc-300 line-through">
-                    {formatCurrency(pendingBalancesPreview.currentAccountsTotal)}
-                  </span>
-                  <ArrowRight className="w-3 h-3 text-emerald-300" />
-                  <strong className="text-emerald-300">
+                  • Saldo total de cuentas en la copia:{' '}
+                  <strong className="text-emerald-300 text-xs">
                     {formatCurrency(pendingBalancesPreview.backupAccountsTotal)}
                   </strong>
                 </div>
+
+                <div className="pt-1 border-t border-emerald-700/50 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-emerald-200">
+                      Mes al que aplicar los saldos actuales de la copia:
+                    </label>
+                    <input
+                      type="month"
+                      value={balancesTargetMonth}
+                      min="2025-01"
+                      max="2030-12"
+                      onChange={(e) => setBalancesTargetMonth(e.target.value)}
+                      className="px-2 py-1 text-xs font-bold bg-emerald-950 border border-emerald-500/70 rounded-lg text-white focus:outline-none focus:ring-1 focus:ring-emerald-400"
+                    />
+                  </div>
+
+                  <label className="flex items-start gap-2 cursor-pointer text-[11px] text-emerald-100">
+                    <input
+                      type="checkbox"
+                      checked={balancesLockTargetMonth}
+                      onChange={(e) => setBalancesLockTargetMonth(e.target.checked)}
+                      className="mt-0.5 rounded border-emerald-500 accent-emerald-500"
+                    />
+                    <span>
+                      Marcar <strong>{balancesTargetMonth ? formatMonthName(balancesTargetMonth) : 'ese mes'}</strong> como cerrado y blindado para que aparezca enseguida en Cierre Anual.
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-2 cursor-pointer text-[11px] text-emerald-100">
+                    <input
+                      type="checkbox"
+                      checked={balancesClearLaterClosures}
+                      onChange={(e) => setBalancesClearLaterClosures(e.target.checked)}
+                      className="mt-0.5 rounded border-emerald-500 accent-emerald-500"
+                    />
+                    <span>
+                      Reiniciar cierres posteriores a ese mes (ej. noviembre) para que no interfieran saldos anteriores; solo tendrás que poner los saldos de fin de mes posteriores.
+                    </span>
+                  </label>
+                </div>
+
+                {pendingBalancesPreview.monthSummaries.length > 0 && (
+                  <div className="pt-1 border-t border-emerald-700/50">
+                    <button
+                      type="button"
+                      onClick={() => setShowPreviewBreakdown((v) => !v)}
+                      className="text-[11px] font-bold text-emerald-300 hover:underline cursor-pointer"
+                    >
+                      {showPreviewBreakdown
+                        ? `▼ Ocultar totales por mes dentro de la copia (${pendingBalancesPreview.monthSummaries.length} meses)`
+                        : `▶ Ver totales por mes dentro de la copia (${pendingBalancesPreview.monthSummaries.length} meses)`}
+                    </button>
+                    {showPreviewBreakdown && (
+                      <div className="mt-2 grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                        {pendingBalancesPreview.monthSummaries.map((ms) => (
+                          <div
+                            key={ms.month}
+                            className="flex items-center justify-between px-2 py-1 rounded bg-emerald-950/80 border border-emerald-800/80 text-[10px]"
+                          >
+                            <span className="text-emerald-200 font-semibold">{ms.month}</span>
+                            <span className="text-white font-bold tabular-nums">{formatCurrency(ms.total)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="pt-1 border-t border-emerald-700/50">
                   • Movimientos actuales protegidos:{' '}
                   <strong className="text-emerald-300">

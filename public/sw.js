@@ -1,5 +1,5 @@
 // Service Worker para ANSAMA Finanzas del Hogar
-const CACHE_NAME = 'ansama-cache-v2.5.3';
+const CACHE_NAME = 'ansama-cache-v2.9.11';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
@@ -42,6 +42,11 @@ self.addEventListener('fetch', (event) => {
 
   // Ignorar extensiones de navegador y peticiones no http/https
   if (!url.protocol.startsWith('http')) return;
+
+  // Nunca cachear version.json ni peticiones con no-store para detectar nuevas versiones al instante
+  if (url.pathname.endsWith('/version.json') || url.pathname.endsWith('version.json')) {
+    return;
+  }
 
   // En peticiones de navegación (recarga o cambio de página)
   if (event.request.mode === 'navigate') {

@@ -1732,7 +1732,12 @@ export default function App() {
         isOpen={isSettingsModalOpen}
         onClose={() => setIsSettingsModalOpen(false)}
         appState={appState}
-        onStateUpdated={(newState) => setAppState(newState)}
+        onStateUpdated={(newState, focusMonth) => {
+          setAppState(newState);
+          if (focusMonth) {
+            setPatrimonioMonth(focusMonth);
+          }
+        }}
         onRestoreAuditedClosures={handleRestoreAuditedClosures}
         isInstalled={pwa.isInstalled}
         onOpenInstall={() => {
